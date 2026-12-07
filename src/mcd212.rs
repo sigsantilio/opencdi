@@ -992,11 +992,31 @@ impl Mcd212 {
         let mut vsr2 = if PATH == 1 { self.get_vsr::<0>() } else { self.get_vsr::<1>() };
 
         if icm == 0 || vsr == 0 {
-            pixels.fill(self.s_4bpp_color[0]);
+            let fill_color = self.s_4bpp_color[0];
+            pixels.fill(fill_color);
             let tp_ctrl_type = tp_ctrl & 0x07;
             let tp_check_parity = (tp_ctrl & 0x08) == 0;
             let tp_always = (tp_ctrl_type == TCR_ALWAYS) && tp_check_parity;
-            transparent.fill(tp_always);
+            let use_matte_flag = tp_ctrl_type >= TCR_MF0 && tp_ctrl_type <= TCR_MF1_KEY1;
+            let use_color_key = (tp_ctrl_type == TCR_KEY)
+                || (tp_ctrl_type == TCR_MF0_KEY1)
+                || (tp_ctrl_type == TCR_MF1_KEY1);
+            if !use_matte_flag && !use_color_key {
+                transparent.fill(tp_always);
+            } else {
+                let mask_bits = (!self.mask_color[PATH]) & 0x00FC_FCFC;
+                let tp_color_match = self.transparent_color[PATH] & mask_bits;
+                let raw_ck = use_color_key && ((mask_bits & fill_color) == tp_color_match);
+                let matte_flag_index = ((!tp_ctrl_type) & 1) as usize;
+                if use_matte_flag {
+                    for i in 0..width {
+                        let cond = raw_ck || self.matte_flag[matte_flag_index][i];
+                        transparent[i] = cond == tp_check_parity;
+                    }
+                } else {
+                    transparent.fill(raw_ck == tp_check_parity);
+                }
+            }
             return;
         }
 
@@ -1789,6 +1809,49 @@ mod matte_and_dc_tests {
         assert!(tp[16..32].iter().all(|&t| !t), "ck && !mf0 must be opaque under inverted TCR_MF0_KEY1");
         assert!(tp[32..48].iter().all(|&t| !t), "ck && mf0 must be opaque under inverted TCR_MF0_KEY1");
         assert!(tp[48..64].iter().all(|&t| !t), "!ck && mf0 must be opaque under inverted TCR_MF0_KEY1");
+    }
+
+    #[test]
+    fn icm_off_plane_evaluates_matte_flag_for_external_video_punchthrough() {
+        // Loving for a Lifetime uses ICM_EV=1 with one plane in ICM_DYUV + TCR_MF0 and the
+        // disabled plane (ICM_OFF) in TCR_MF0_KEY1 to punch a matte window to external DVC video.
+        let mut m = Mcd212::new();
+        m.dcr[0] = DCR_DE_BIT | DCR_CF_BIT | DCR_FD_BIT;
+        m.dcr[1] = DCR_DE_BIT;
+        m.image_coding_method = ICM_EV | (ICM_DYUV as u32); // Plane A = DYUV, Plane B = ICM_OFF (0)
+        m.transparency_control = ((TCR_MF0_KEY1 as u32) << 8) | (TCR_MF0 as u32);
+        m.plane_order = 0; // Plane A in front of Plane B
+        m.set_vsr::<0>(0x1000);
+        m.set_vsr::<1>(0);
+        // Set MF0 = 1 across x=112..652
+        m.set_register::<0>(0xD0, 0x08 << 20);
+        m.set_register::<0>(0xD1, (0x09 << 20) | 112);
+        m.set_register::<0>(0xD2, (0x08 << 20) | 652);
+        m.set_register::<0>(0xD3, 0x00 << 20);
+
+        m.external_video_present.fill(true);
+        m.external_video_line.fill(0xFF44_88CC);
+        m.scanline = 100;
+        m.render_scanline(0);
+
+        let y_offset = (SCREEN_HEIGHT.saturating_sub(m.effective_active_scanlines() * 2)) / 2;
+        let line = &m.framebuffer[y_offset * SCREEN_WIDTH..(y_offset + 1) * SCREEN_WIDTH];
+        let ext = 0xFF44_88CC;
+        assert_eq!(line[112], ext, "external video must show through matte window on x=112");
+        assert_eq!(line[651], ext, "external video must show through matte window on x=651");
+        assert_ne!(line[100], ext, "Plane A must remain visible outside matte window");
+        assert_ne!(line[660], ext, "Plane A must remain visible outside matte window");
+
+        // Inverted parity (0x08 | TCR_MF0_KEY1) must invert matte transparency on an ICM_OFF plane too.
+        let mut tp_inv = [false; 768];
+        let mut pix = [0u32; 768];
+        m.transparency_control = (((0x08 | TCR_MF0_KEY1) as u32) << 8) | (TCR_MF0 as u32);
+        m.matte_flag[0][0..112].fill(false);
+        m.matte_flag[0][112..652].fill(true);
+        m.matte_flag[0][652..768].fill(false);
+        m.process_vsr::<1>(&mut pix, &mut tp_inv);
+        assert!(tp_inv[100], "outside MF0 must be transparent with inverted TCR_MF0_KEY1");
+        assert!(!tp_inv[200], "inside MF0 must be opaque with inverted TCR_MF0_KEY1");
     }
 }
 

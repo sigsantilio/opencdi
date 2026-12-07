@@ -558,6 +558,8 @@ pub enum GuiAction {
     ToggleDvc,
     ShowHelp,
     ShowAbout,
+    CheckForUpdates,
+    ToggleAutoUpdate,
     QuickSaveState,
     QuickLoadState,
     SaveState(usize),

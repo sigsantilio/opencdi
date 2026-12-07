@@ -23,5 +23,7 @@ pub mod savestate;
 pub mod scc_timer;
 pub mod slave;
 pub mod tap;
+#[cfg(feature = "host")]
+pub mod updater;
 
 pub use m68k::{CpuCore, CpuType, AddressBus};

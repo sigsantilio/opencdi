@@ -116,6 +116,7 @@ Usage: opencdi [options] [disc image (cue, chd, iso, bin)]
   --monitor <n>            Monitor index to display on in fullscreen
   --screenshot-dir <path>  Folder for F8/F12 PNG screenshots (default: screenshots/ next to the program)
   --run-in-menu            Windows: keep emulating while a menu or dialog is open, or the window is moved (default: paused)
+  --no-auto-update         Skip automatic update check on startup
   --console                Windows: show the log in the parent console or a new console window
   --help, -h               Show this text
 ";
@@ -636,6 +637,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     info!("=== OpenCDi - Philips CD-i Emulator ===");
+    #[cfg(target_os = "windows")]
+    opencdi::updater::cleanup_old_executable_self();
     #[cfg(target_os = "macos")]
     if let Some(dir) = &mac_data_dir {
         info!("Data folder: {:?}", dir);
@@ -840,6 +843,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let deinterlace = has_flag("--deinterlace") || load_bool_preference("deinterlace", false);
     let scale_mode = load_scale_mode();
     let auto_boot_disc = !has_flag("--no-autoplay") && load_bool_preference("auto_boot_disc", true);
+    let auto_update = load_bool_preference("auto_update", true);
+    let skip_startup_update = has_flag("--no-auto-update") || max_frames.is_some();
+    #[cfg(target_os = "windows")]
+    if auto_update && !skip_startup_update {
+        opencdi::updater::spawn_startup_auto_update(env!("CARGO_PKG_VERSION"), args.clone());
+    }
     let no_menu = has_flag("--no-menu") || has_flag("--nomenu");
     let monitor_index: Option<usize> = flag_value("--monitor").and_then(|s| {
         let n = s.parse().ok();
@@ -881,6 +890,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         mac_data_dir,
         auto_boot_disc,
+        auto_update,
+        launch_args: args.clone(),
         #[cfg(target_os = "windows")]
         gl_presenter: None,
         window: None,
@@ -1211,6 +1222,9 @@ struct App {
     prev_middle: bool,
     mouse_captured: bool,
     auto_boot_disc: bool,
+    auto_update: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    launch_args: Vec<String>,
     host_input: bool,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     run_in_menu: bool,
@@ -1469,6 +1483,7 @@ impl App {
             gui::update_deinterlace_menu(self.deinterlace);
             gui::update_scale_mode_menu(self.scale_mode);
             gui::update_auto_boot_menu(self.auto_boot_disc);
+            gui::update_auto_update_menu(self.auto_update);
             gui::update_crosshair_menu(self.bindings.crosshair);
             self.refresh_title();
         }
@@ -1984,6 +1999,7 @@ impl App {
                     save_bool_preference("auto_boot_disc", self.auto_boot_disc);
                     #[cfg(target_os = "windows")]
                     gui::update_auto_boot_menu(self.auto_boot_disc);
+            gui::update_auto_update_menu(self.auto_update);
                     info!("Auto-boot Disc from BIOS: {}", if self.auto_boot_disc { "ENABLED" } else { "DISABLED" });
                 }
                 GuiAction::TakeScreenshot => {
@@ -2035,6 +2051,21 @@ impl App {
                     gui::post_menu_command(self.hwnd(), gui::ID_HELP_ABOUT);
                     #[cfg(target_os = "macos")]
                     macos::show_about(self.window.as_deref(), self.mac_data_dir.as_deref());
+                }
+                GuiAction::CheckForUpdates => {
+                    #[cfg(target_os = "windows")]
+                    opencdi::updater::spawn_manual_update_check(
+                        env!("CARGO_PKG_VERSION"),
+                        self.launch_args.clone(),
+                        self.hwnd() as usize,
+                    );
+                }
+                GuiAction::ToggleAutoUpdate => {
+                    self.auto_update = !self.auto_update;
+                    save_bool_preference("auto_update", self.auto_update);
+                    #[cfg(target_os = "windows")]
+                    gui::update_auto_update_menu(self.auto_update);
+                    info!("Auto-Update on Startup: {}", if self.auto_update { "ENABLED" } else { "DISABLED" });
                 }
                 GuiAction::QuickSaveState | GuiAction::SaveState(_) | GuiAction::QuickLoadState | GuiAction::LoadState(_) => {
                     self.state_slot = resolve_state_action_slot(self.state_slot, &action);
@@ -2750,6 +2781,7 @@ impl ApplicationHandler for App {
             gui::update_deinterlace_menu(self.deinterlace);
             gui::update_scale_mode_menu(self.scale_mode);
             gui::update_auto_boot_menu(self.auto_boot_disc);
+            gui::update_auto_update_menu(self.auto_update);
             gui::update_crosshair_menu(self.bindings.crosshair);
             // SetMenu takes the menu bar out of the client area; winit adds it back when sizing
             if show_menu {

@@ -12,6 +12,19 @@ The goal of the project is to accurately preserve and run the complete software 
 
 ---
 
+## What's New in Version 0.4.4
+
+- **DVC / Video CD (`CDI_VCD.APP`) End-of-Sequence Fix (#107)**:
+  - Asserted `FMV_IRQ_NDAT` alongside `FMV_IRQ_EOD | FMV_IRQ_ESI` when `sequence_ended && buffer_drained` (`0x000001B7` reached with an empty FIFO), unblocking non-Paramount Video CDs (*Beverly Hills Cop (Germany)*, *Sliver*) past their copyright notice into the chapter menu and movie playback.
+- **MCD-212 Transparency with `ICM=0` / `VSR=0` (*Loving for a Lifetime*)**:
+  - Evaluated full `TCR` color-key and matte (`MF0`/`MF1`, polarity `0x08`) transparency on `icm == 0 || vsr == 0` disabled-plane background pixels so windowed DVC video and therapist faces render cleanly without black rectangles.
+- **CDIC First-Sector Timing Accuracy (#104)**:
+  - Initialized `Cdic::init_disc_read` with `cycle_accumulator = 0` so fresh disc reads wait a full 1x CD-i sector period before firing IRQ4, eliminating the OS-9 `SS_Play` completion race that kicked *Mercer Mayer's Little Monster at School* back to the BIOS menu.
+- **Standalone Automatic Startup Updater (Windows)**:
+  - Added a non-blocking startup check against GitHub Releases (`/releases/latest`) with automatic package download, IEEE CRC-32 & PE header validation, atomic `opencdi.exe` swap, relaunch (`--no-auto-update`), `.old` cleanup, `Help -> Check for Updates...`, checkable `Help -> Auto-Update on Startup` (`opencdi.ini`), and `--no-auto-update` CLI flag.
+
+---
+
 ## What's New in Version 0.4.3
 
 - **MCD-212 Matte Persistence, DVC Timing & CloneCD Concealment**:

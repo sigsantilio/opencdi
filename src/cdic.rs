@@ -410,7 +410,7 @@ impl Cdic {
         self.disc_mode = mode;
         self.curr_lba = new_lba;
         self.disc_spinup_counter = 0;
-        self.cycle_accumulator = 170_000;
+        self.cycle_accumulator = 0;
 
         if is_seek {
             self.audio.left_state.reset();
@@ -1578,5 +1578,44 @@ mod tests {
         assert_ne!(c.x_buffer & 0x8000, 0);
         assert_eq!(c.audio.total_sectors_decoded, 2);
         assert_eq!(c.disc_command, 0x2A);
+    }
+
+    #[test]
+    fn init_disc_read_waits_full_sector_period_before_first_sector_irq() {
+        let dir = std::env::temp_dir().join(format!("opencdi-init-sector-timing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut sec = [0u8; 2352];
+        sec[0..12].copy_from_slice(&crate::cdrom::CD_SYNC_HEADER);
+        sec[12] = 0x00;
+        sec[13] = 0x02;
+        sec[14] = 0x00;
+        sec[15] = 2;
+        // Mode 2 Form 1 + EOF (0x80)
+        sec[16..20].copy_from_slice(&[0x00, 0x00, 0x89, 0x00]);
+        sec[20..24].copy_from_slice(&[0x00, 0x00, 0x89, 0x00]);
+
+        std::fs::write(dir.join("single.bin"), &sec).unwrap();
+        std::fs::write(dir.join("single.cue"), "FILE \"single.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+        let mut cd = Some(CdRom::open(dir.join("single.cue")).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut c = Cdic::new();
+        c.file = 0;
+        c.channel = 0xFFFF_FFFF;
+        c.write_reg(0x00, 0x2A); // Read Mode 2
+        c.write_reg(0x02, 0x0002); // 00:02:00 (LBA 0)
+        c.write_reg(0x04, 0x0000);
+        c.write_reg(0x3FE, 0xC000); // Execute Read Mode 2 (DBUF IRQ4 enabled)
+
+        // Freshly started disc read must wait a full 1x sector period before firing IRQ4
+        c.step_cycles(CD_SECTOR - 1, CD_SECTOR, &mut cd);
+        assert!(!c.irq_pending, "first sector IRQ4 fired prematurely before 1x sector period");
+        assert_eq!(c.x_buffer & 0x8000, 0);
+
+        c.step_cycles(1, CD_SECTOR, &mut cd);
+        assert!(c.irq_pending, "first sector IRQ4 did not assert after full 1x sector period");
+        assert_ne!(c.x_buffer & 0x8000, 0);
     }
 }

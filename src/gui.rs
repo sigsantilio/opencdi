@@ -66,6 +66,8 @@ pub const ID_EMU_AUTO_BOOT: usize = 1052;
 pub const ID_HELP_CONTROLS: usize = 1040;
 pub const ID_HELP_ABOUT: usize = 1041;
 pub const ID_HELP_FEEDBACK: usize = 1042;
+pub const ID_HELP_CHECK_UPDATES: usize = 1043;
+pub const ID_HELP_AUTO_UPDATE: usize = 1044;
 pub const ID_FILE_CLEAR_NVRAM: usize = 1005;
 
 pub const ID_STATE_QUICK_SAVE: usize = 1070;
@@ -639,6 +641,21 @@ pub fn update_auto_boot_menu(enabled: bool) {
     }
 }
 
+pub fn update_auto_update_menu(enabled: bool) {
+    unsafe {
+        if !MENU_HANDLE.is_null() {
+            CheckMenuItem(
+                MENU_HANDLE,
+                ID_HELP_AUTO_UPDATE as u32,
+                MF_BYCOMMAND | if enabled { MF_CHECKED } else { MF_UNCHECKED },
+            );
+            if !OWNER_HWND.is_null() {
+                DrawMenuBar(OWNER_HWND);
+            }
+        }
+    }
+}
+
 pub fn update_crosshair_menu(mode: crate::mcd212::CrosshairMode) {
     use crate::mcd212::CrosshairMode;
     unsafe {
@@ -982,6 +999,14 @@ unsafe extern "system" fn custom_wndproc(
                 modal(hwnd, || show_about_dialog(hwnd));
                 return 0;
             }
+            ID_HELP_CHECK_UPDATES => {
+                push_action(GuiAction::CheckForUpdates);
+                return 0;
+            }
+            ID_HELP_AUTO_UPDATE => {
+                push_action(GuiAction::ToggleAutoUpdate);
+                return 0;
+            }
             _ => {}
         }
     }
@@ -1205,6 +1230,10 @@ pub fn attach_gui_menu(
         // 5. Help Menu
         let help_menu = CreatePopupMenu();
         AppendMenuW(help_menu, MF_STRING, ID_HELP_CONTROLS, to_wide("Controls Guide...").as_ptr());
+        AppendMenuW(help_menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(help_menu, MF_STRING, ID_HELP_CHECK_UPDATES, to_wide("Check for Updates...").as_ptr());
+        AppendMenuW(help_menu, MF_STRING | MF_CHECKED, ID_HELP_AUTO_UPDATE, to_wide("Auto-Update on Startup").as_ptr());
+        AppendMenuW(help_menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(help_menu, MF_STRING, ID_HELP_ABOUT, to_wide("About OpenCDi...").as_ptr());
         AppendMenuW(main_menu, MF_POPUP, help_menu as usize, to_wide("Help").as_ptr());
 
@@ -1352,7 +1381,7 @@ pub fn show_disc_error(owner: *mut std::ffi::c_void, text: &str) {
 pub fn show_about_dialog(owner: *mut std::ffi::c_void) {
     let text = to_wide(
         "OpenCDi - Philips CD-i Emulator\n\
-        Version: 0.4.3 (High Performance Edition)\n\
+        Version: 0.4.4 (High Performance Edition)\n\
         GitHub: https://github.com/sigsantilio/opencdi\n\n\
         Project Lead & Maintainer:\n\
         • Gianluca \"sigsantilio\"\n\n\

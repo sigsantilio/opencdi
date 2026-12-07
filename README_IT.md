@@ -9,6 +9,19 @@ L'obiettivo del progetto è preservare e rendere fruibile l'intera libreria soft
 
 ---
 
+## Novità Versione 0.4.4
+
+- **Fix Video CD non-Paramount (`CDI_VCD.APP`) a fine sequenza (#107)**:
+  - Asserito `FMV_IRQ_NDAT` insieme a `FMV_IRQ_EOD | FMV_IRQ_ESI` quando `sequence_ended && buffer_drained` (`0x000001B7` raggiunto a FIFO vuota), sbloccando i Video CD non-Paramount (*Beverly Hills Cop (Germany)*, *Sliver*) dalla schermata di copyright al menu capitoli e alla riproduzione del film.
+- **Trasparenza MCD-212 con `ICM=0` / `VSR=0` (*Loving for a Lifetime*)**:
+  - Valutazione completa della trasparenza `TCR` (color-key + matte `MF0`/`MF1` e polarità `0x08`) sui pixel di background dei piani con `icm == 0 || vsr == 0`, evitando rettangoli e volti neri sopra i video DVC in finestra.
+- **Accuratezza Timing Primo Settore CDIC (#104)**:
+  - Azzerato `cycle_accumulator = 0` in `Cdic::init_disc_read` così il primo settore attende l'intero periodo 1x prima di generare IRQ4, eliminando la race condition OS-9 su `SS_Play` che riportava *Mercer Mayer's Little Monster at School* al menu BIOS.
+- **Auto-Updater Automatico all'Avvio (Windows standalone)**:
+  - Controllo asincrono non bloccante su GitHub Releases (`/releases/latest`) con download automatico, verifica `CRC-32` IEEE ed header PE, sostituzione atomica di `opencdi.exe`, riavvio con `--no-auto-update`, pulizia `.old`, voci menu `Help -> Check for Updates...` e `Help -> Auto-Update on Startup` (`opencdi.ini`) e flag `--no-auto-update`.
+
+---
+
 ## Novità Versione 0.4.3
 
 - **Persistenza Matte MCD-212, Timing DVC & Occultamento Settori CloneCD**:

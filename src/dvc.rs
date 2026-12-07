@@ -2016,7 +2016,11 @@ impl Dvc {
 
                 if sequence_ended {
                     trace!(">>> [DVC] END OF SEQUENCE (seq_end) after {} frames", self.frames_decoded_count);
-                    self.or_fmv_word(FMV_ISR, FMV_IRQ_EOD | FMV_IRQ_ESI);
+                    let mut irqs = FMV_IRQ_EOD | FMV_IRQ_ESI;
+                    if buffer_drained {
+                        irqs |= FMV_IRQ_NDAT;
+                    }
+                    self.or_fmv_word(FMV_ISR, irqs);
                     if !self.fma_dma_seen && (self.audio_enabled || self.audio_armed) {
                         self.or_fma_word(FMA_ISR, FMA_IRQ_EOI);
                     }
@@ -2932,5 +2936,46 @@ mod trick_and_sync_tests {
         d.reset();
         assert_eq!(d.get_fmv_word(0x5C), 0);
         assert_eq!(d.get_fmv_word(0x0C), 0);
+    }
+
+    #[test]
+    fn sequence_end_with_drained_fifo_raises_both_eod_and_ndat() {
+        // CDI_VCD.APP requires both MV_TRIG_EOI (FMV_IRQ_EII) and MV_TRIG_UNF (FMV_IRQ_NDAT)
+        // when a clip ends with Sequence End (0xB7) + Program End (0xB9) and drains the FIFO.
+        let mut es = vec![0, 0, 1, 0xB3, 0x01, 0x00, 0x10, 0x13, 0xFF, 0xFF, 0xE0, 0x00];
+        es.extend(std::iter::repeat(0).take(32));
+        es.extend([0, 0, 1, 0x00, 0x00, 0x08, 0xFF, 0xF8, 0x90, 0x00]);
+        es.extend([0, 0, 1, 0x01, 0x08, 0x00, 0x00, 0x00]);
+        es.extend([0, 0, 1, 0xB7]);
+
+        // Wrap elementary stream in an ISO 11172 System Pack + video PES packet + Program End (0xB9).
+        let pes_len = (1 + es.len()) as u16;
+        let mut ps = vec![
+            0x00, 0x00, 0x01, 0xBA, 0x21, 0x00, 0x01, 0x00, 0x01, 0x80, 0x00, 0x01,
+            0x00, 0x00, 0x01, 0xE0, (pes_len >> 8) as u8, pes_len as u8,
+            0x0F, // no STD buffer / PTS / DTS
+        ];
+        ps.extend_from_slice(&es);
+        ps.extend([0x00, 0x00, 0x01, 0xB9]);
+
+        let mut d = Dvc::new();
+        d.vsync_hz = 50.0;
+        d.decoder_enabled = true;
+        d.video_playing = true;
+        for b in ps {
+            d.push_stream_byte(b);
+        }
+        d.process_stream();
+        // Run enough vsyncs (25fps / 50Hz => 0.5 frames/vsync) to present the frame and hit sequence_end + drained FIFO.
+        for _ in 0..8 {
+            d.on_vsync();
+        }
+
+        let isr = d.get_fmv_word(FMV_ISR);
+        assert!(!d.video_playing, "playback must stop after 0xB7 sequence end");
+        assert_ne!(isr & FMV_IRQ_EII, 0, "Program End (0xB9) must assert FMV_IRQ_EII");
+        assert_ne!(isr & FMV_IRQ_ESI, 0, "Sequence End (0xB7) must assert FMV_IRQ_ESI");
+        assert_ne!(isr & FMV_IRQ_EOD, 0, "Sequence End (0xB7) must assert FMV_IRQ_EOD");
+        assert_ne!(isr & FMV_IRQ_NDAT, 0, "Drained FIFO at sequence end must assert FMV_IRQ_NDAT");
     }
 }
