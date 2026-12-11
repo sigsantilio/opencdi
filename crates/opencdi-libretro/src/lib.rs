@@ -57,6 +57,7 @@ const OPT_DPAD_SPEED_Y: &CStr = c"opencdi_dpad_speed_y";
 const OPT_ANALOG_SPEED_X: &CStr = c"opencdi_analog_speed_x";
 const OPT_ANALOG_SPEED_Y: &CStr = c"opencdi_analog_speed_y";
 const OPT_CURSOR_BOOST: &CStr = c"opencdi_cursor_boost";
+const OPT_AUTOPLAY: &CStr = c"opencdi_autoplay";
 const NO_VALUE: retro_core_option_value = retro_core_option_value { value: std::ptr::null(), label: std::ptr::null() };
 
 const DPAD_SPEED_VALUES: [(&CStr, &CStr); 12] = [
@@ -104,7 +105,7 @@ const fn option_values(list: &[(&CStr, &CStr)]) -> [retro_core_option_value; RET
 }
 
 // Core options v1, terminated by an empty entry; frontends without v1 get VARIABLES below.
-static OPTIONS: Table<[retro_core_option_definition; 13]> = Table([
+static OPTIONS: Table<[retro_core_option_definition; 14]> = Table([
     retro_core_option_definition {
         key: OPT_DVC.as_ptr(),
         desc: c"DVC cartridge (restart)".as_ptr(),
@@ -189,9 +190,16 @@ static OPTIONS: Table<[retro_core_option_definition; 13]> = Table([
         values: option_values(&[(c"1.0", c"Off (1.0x)"), (c"1.5", c"1.5x"), (c"2.0", c"2.0x (Default)"), (c"2.5", c"2.5x"), (c"3.0", c"3.0x")]),
         default_value: c"2.0".as_ptr(),
     },
+    retro_core_option_definition {
+        key: OPT_AUTOPLAY.as_ptr(),
+        desc: c"Start the disc automatically (restart)".as_ptr(),
+        info: c"on clicks PLAY CD-I in the BIOS shell once it is ready, as the standalone OpenCDi does; off leaves the shell waiting for the player, as its --no-autoplay does. Takes effect when content is loaded.".as_ptr(),
+        values: option_values(&[(c"on", c"on"), (c"off", c"off")]),
+        default_value: c"on".as_ptr(),
+    },
     retro_core_option_definition { key: std::ptr::null(), desc: std::ptr::null(), info: std::ptr::null(), values: [NO_VALUE; RETRO_NUM_CORE_OPTION_VALUES_MAX], default_value: std::ptr::null() },
 ]);
-static VARIABLES: Table<[retro_variable; 13]> = Table([
+static VARIABLES: Table<[retro_variable; 14]> = Table([
     retro_variable { key: OPT_DVC.as_ptr(), value: c"DVC cartridge (restart); auto|off".as_ptr() },
     retro_variable { key: OPT_MONO4.as_ptr(), value: c"CD-i 490 BIOS, experimental (restart); off|on".as_ptr() },
     retro_variable { key: OPT_REGION.as_ptr(), value: c"Console region / video standard (restart); auto|pal|ntsc".as_ptr() },
@@ -204,6 +212,7 @@ static VARIABLES: Table<[retro_variable; 13]> = Table([
     retro_variable { key: OPT_ANALOG_SPEED_X.as_ptr(), value: c"Cursor analog stick speed (horizontal); 6|1|2|3|4|5|7|8|9|10|11|12|13|14|15|16".as_ptr() },
     retro_variable { key: OPT_ANALOG_SPEED_Y.as_ptr(), value: c"Cursor analog stick speed (vertical); 6|1|2|3|4|5|7|8|9|10|11|12|13|14|15|16".as_ptr() },
     retro_variable { key: OPT_CURSOR_BOOST.as_ptr(), value: c"Cursor speed boost (hold R); 2.0|1.0|1.5|2.5|3.0".as_ptr() },
+    retro_variable { key: OPT_AUTOPLAY.as_ptr(), value: c"Start the disc automatically (restart); on|off".as_ptr() },
     retro_variable { key: std::ptr::null(), value: std::ptr::null() },
 ]);
 
@@ -226,6 +235,7 @@ struct Core {
     shared_nvram_path: Option<PathBuf>,
     is_no_game: bool,
     rtc_seeded: bool,
+    autoplay: autoplay::Autoplay,
 }
 
 static CALLBACKS: Mutex<Callbacks> = Mutex::new(Callbacks {
@@ -255,6 +265,7 @@ static CORE: Mutex<Core> = Mutex::new(Core {
     shared_nvram_path: None,
     is_no_game: false,
     rtc_seeded: false,
+    autoplay: autoplay::Autoplay::new(),
 });
 static LOG: Mutex<retro_log_printf_t> = Mutex::new(None);
 static POISONED: AtomicBool = AtomicBool::new(false);
@@ -769,6 +780,7 @@ pub extern "C" fn retro_reset() {
                 }
                 core.machine = Some(m);
                 core.input.reset();
+                core.autoplay.reset();
                 core.deinterlacer.reset();
                 core.frames_out = 0;
                 core.rtc_seeded = false;
@@ -823,6 +835,7 @@ pub extern "C" fn retro_run() {
             shared_nvram_mode,
             shared_nvram_path,
             rtc_seeded,
+            autoplay,
             ..
         } = &mut *core;
         let Some(m) = machine.as_mut() else { return };
@@ -842,7 +855,11 @@ pub extern "C" fn retro_run() {
             m.bus.seed_rtc_from_host();
             *rtc_seeded = true;
         }
-        let speed_changed = input.apply(cb.input_state, &mut m.bus);
+        if autoplay.step(m) {
+            input.reset(); // the program puts its pointer back in the middle at this point too
+        }
+        // As the program skips update_input while it clicks.
+        let speed_changed = if autoplay.holds_pointer(m) { None } else { input.apply(cb.input_state, &mut m.bus) };
         m.run_frame();
         if *shared_nvram_mode && m.bus.current_frame % 300 == 0 {
             let dirty = m.bus.mono4.as_deref().map_or(m.bus.nvram.dirty, |m4| m4.nvram.dirty);
@@ -879,10 +896,11 @@ pub extern "C" fn retro_run() {
 
 // Fills `core.state_buf` with the machine state plus the input translator's state.
 fn save_state(core: &mut Core) -> bool {
-    let Core { machine, input, state_buf, .. } = core;
+    let Core { machine, input, state_buf, autoplay, .. } = core;
     let Some(m) = machine.as_ref() else { return false };
     let mut fe = Vec::new();
     input.save(&mut fe);
+    autoplay.save(&mut fe);
     m.save_state(&fe, state_buf);
     true
 }
@@ -932,7 +950,7 @@ pub extern "C" fn retro_unserialize(data: *const c_void, len: usize) -> bool {
         // SAFETY: the frontend passes a readable buffer of `len` bytes.
         let bytes = unsafe { std::slice::from_raw_parts(data as *const u8, len) };
         let mut core = lock(&CORE);
-        let Core { machine, input, .. } = &mut *core;
+        let Core { machine, input, autoplay, .. } = &mut *core;
         let Some(m) = machine.as_mut() else { return false };
         let fe = match m.load_state(bytes) {
             Ok(fe) => fe,
@@ -947,6 +965,7 @@ pub extern "C" fn retro_unserialize(data: *const c_void, len: usize) -> bool {
             input.reset();
             return false;
         }
+        autoplay.load_or_launched(&mut r);
         true
     })
 }
@@ -1026,12 +1045,15 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     let deinterlace = option_value(OPT_DEINTERLACE).as_deref() == Some("on");
     let crosshair = parse_crosshair(option_value(OPT_CROSSHAIR).as_deref());
     let cursor_config = read_cursor_config();
+    let autoplay_on = option_value(OPT_AUTOPLAY).as_deref() != Some("off");
     let mut core = lock(&CORE);
     core.machine = Some(m);
     core.spec = Some(spec);
     core.temp_disc = temp;
     core.input.reset();
     core.input.config = cursor_config;
+    core.autoplay.enabled = autoplay_on;
+    core.autoplay.reset();
     core.deinterlace = deinterlace;
     core.deinterlacer.reset();
     core.crosshair = crosshair;
@@ -1293,5 +1315,105 @@ mod tests {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.signal(), Some(6), "expected SIGABRT, got {:?}", out.status);
         assert!(err.contains("panic in a function that cannot unwind"), "stderr: {}", err);
+    }
+}
+// PLAY CD-I clicked for the player, as the standalone OpenCDi does it (App::autoplay in
+// src/main.rs; src/bin/harness.rs and
+// examples/test_host.rs do the same). Once the Mono-I shell says it is ready,
+// the pointer goes to PLAY CD-I and presses it twice over four seconds, and the
+// player's input waits until the disc's own program runs in RAM or the shell
+// has closed. opencdi_autoplay off leaves the shell waiting, as --no-autoplay.
+mod autoplay {
+    use super::*;
+    use opencdi::bus::CdiBus;
+
+    #[derive(Clone)]
+    pub struct Autoplay {
+        pub enabled: bool,
+        frames: u64,
+        launched: bool,
+        ready: u32,
+    }
+    // In the state, as the program keeps it with its own, so a load never clicks again.
+    opencdi::impl_state!(Autoplay { frames, launched, ready } skip { enabled });
+
+    fn send_pointer(bus: &mut CdiBus, x: i32, y: i32, buttons: u8) {
+        match bus.mono4.as_deref_mut() {
+            Some(m4) => m4.ikat.update_pointer(x, y, buttons),
+            None => bus.slave.update_mouse(x, y, buttons),
+        }
+    }
+
+    impl Autoplay {
+        pub const fn new() -> Self {
+            Autoplay { enabled: true, frames: 0, launched: false, ready: 0 }
+        }
+
+        // Power on: the clicks may run again; the option stays.
+        pub fn reset(&mut self) {
+            *self = Autoplay { enabled: self.enabled, ..Autoplay::new() };
+        }
+
+        // The program's update_input stands aside on the same test.
+        pub fn holds_pointer(&self, m: &Machine) -> bool {
+            !self.launched && m.bus.cdrom.is_some() && m.bus.mono4.is_none() && self.enabled && self.ready < 240
+        }
+
+        // Once a frame, before input and run_frame. True on the frame the disc's program takes over.
+        pub fn step(&mut self, m: &mut Machine) -> bool {
+            let mut just_launched = false;
+            if m.bus.cdrom.is_some() && !self.launched {
+                let shell_state = if m.bus.dvc.is_fitted() {
+                    let s = m.bus.peek_long(0x00D08090u32.wrapping_add(0xFFFF9172)).unwrap_or(0);
+                    if s >= 2 { s } else { m.bus.peek_long(0x0000C000u32.wrapping_add(0xFFFF9172)).unwrap_or(0) }
+                } else {
+                    m.bus.peek_long(0x0000C000u32.wrapping_add(0xFFFF9172)).unwrap_or(0)
+                };
+                // The shell click targets the Mono-I shell; on the 490 the player clicks Play.
+                if shell_state >= 2 && m.bus.mono4.is_none() && self.enabled {
+                    if self.ready < 240 {
+                        self.ready += 1;
+                        let btn = match self.ready {
+                            1 | 50 | 150 | 200 => Some(0),
+                            26 | 176 => Some(1),
+                            _ => None,
+                        };
+                        if let Some(b) = btn {
+                            if b == 1 {
+                                log(RETRO_LOG_INFO, &format!("BIOS shell ready (state {}): clicking PLAY CD-I", shell_state));
+                            }
+                            send_pointer(&mut m.bus, 575, 335, b);
+                        }
+                    }
+                } else if self.ready > 0 {
+                    // The shell took the click and closed; never a second one.
+                    self.ready = 240;
+                }
+                // Not while the shell still says it is up: the one change from the
+                // program. With the video cartridge fitted the shell itself can be
+                // running in 0xD0xxxx as it comes up, and the program's test alone
+                // then ends the clicks before the first (seen on every second start
+                // of a game, its NVRAM saved).
+                let pc = m.cpu.pc;
+                if ((0x0001_0000..0x0030_0000).contains(&pc) || (0x00D0_0000..0x00E0_0000).contains(&pc)) && self.frames > 250 && shell_state < 2 {
+                    log(RETRO_LOG_INFO, &format!("disc program running in RAM (PC=0x{:06X}); the pointer is the player's", pc));
+                    self.launched = true;
+                    m.bus.slave.clear_unread_pointer_click();
+                    send_pointer(&mut m.bus, 384, 280, 0);
+                    just_launched = true;
+                }
+            }
+            self.frames += 1;
+            just_launched
+        }
+
+        // A state saved before this section existed was saved in a game: nothing is clicked into it.
+        pub fn load_or_launched(&mut self, r: &mut Reader) {
+            let mut a = self.clone();
+            match a.load(r) {
+                Ok(()) => *self = a,
+                Err(_) => self.launched = true,
+            }
+        }
     }
 }
