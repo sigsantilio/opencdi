@@ -653,6 +653,7 @@ pub extern "C" fn retro_set_environment(cb: retro_environment_t) {
         }
         // SAFETY: SET_CONTROLLER_INFO reads a terminated `retro_controller_info` array; it is static.
         unsafe { env_call(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, input::CONTROLLER_INFO.0.as_ptr() as *mut c_void) };
+        disc_control::register();
         let mut version: c_uint = 0;
         // SAFETY: GET_CORE_OPTIONS_VERSION writes an `unsigned`.
         let v1 = unsafe { env_call(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION, &mut version as *mut c_uint as *mut c_void) } && version >= 1;
@@ -962,6 +963,7 @@ pub extern "C" fn retro_cheat_set(_index: c_uint, _enabled: bool, _code: *const 
 }
 
 fn load(game: *const retro_game_info) -> Result<(), String> {
+    let initial = disc_control::take_initial();
     unload();
     let dir = system_directory().ok_or("frontend gave no system directory")?;
     opencdi::mcd212::set_studio_levels(option_value(OPT_LEVELS).as_deref() != Some("full"));
@@ -986,6 +988,7 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
             None
         }
     };
+    let disc = disc_control::resolve(disc, initial)?;
     let mut fmt = RETRO_PIXEL_FORMAT_XRGB8888;
     // SAFETY: SET_PIXEL_FORMAT reads an `enum retro_pixel_format` (int-sized).
     if !unsafe { env_call(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &mut fmt as *mut c_uint as *mut c_void) } {
@@ -1065,6 +1068,7 @@ fn unload() {
     }
     core.machine = None;
     core.spec = None;
+    disc_control::clear();
     core.shared_nvram_path = None;
     core.shared_nvram_mode = false;
     core.is_no_game = false;
@@ -1293,5 +1297,287 @@ mod tests {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.signal(), Some(6), "expected SIGABRT, got {:?}", out.status);
         assert!(err.contains("panic in a function that cannot unwind"), "stderr: {}", err);
+    }
+}
+// Libretro's disc control interface and .m3u lists.
+// A game on several discs is handed over as an .m3u of its discs; the drive is
+// opened, a disc picked and the drive closed through the interface, and the
+// disc goes in through OpenCDi's own swap (CdiBus::change_disc, which tells
+// the slave the tray opened and a disc spun up, notify_disc_swapped).
+mod disc_control {
+    use super::*;
+
+    const RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: c_uint = 13;
+    const RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: c_uint = 57;
+    const RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: c_uint = 58;
+
+    #[repr(C)]
+    struct DiskControl {
+        set_eject_state: unsafe extern "C" fn(bool) -> bool,
+        get_eject_state: unsafe extern "C" fn() -> bool,
+        get_image_index: unsafe extern "C" fn() -> c_uint,
+        set_image_index: unsafe extern "C" fn(c_uint) -> bool,
+        get_num_images: unsafe extern "C" fn() -> c_uint,
+        replace_image_index: unsafe extern "C" fn(c_uint, *const retro_game_info) -> bool,
+        add_image_index: unsafe extern "C" fn() -> bool,
+    }
+
+    #[repr(C)]
+    struct DiskControlExt {
+        base: DiskControl,
+        set_initial_image: unsafe extern "C" fn(c_uint, *const c_char) -> bool,
+        get_image_path: unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool,
+        get_image_label: unsafe extern "C" fn(c_uint, *mut c_char, usize) -> bool,
+    }
+
+    struct Discs {
+        paths: Vec<PathBuf>,
+        // The disc picked, and the one in the machine (differs while the tray is open).
+        index: usize,
+        inserted: usize,
+        ejected: bool,
+        initial: Option<(usize, String)>,
+    }
+
+    static DISCS: Mutex<Discs> = Mutex::new(Discs { paths: Vec::new(), index: 0, inserted: 0, ejected: false, initial: None });
+
+    const BASE: DiskControl = DiskControl {
+        set_eject_state,
+        get_eject_state,
+        get_image_index,
+        set_image_index,
+        get_num_images,
+        replace_image_index,
+        add_image_index,
+    };
+    static EXT: DiskControlExt = DiskControlExt { base: BASE, set_initial_image, get_image_path, get_image_label };
+    static PLAIN: DiskControl = BASE;
+
+    // Called from retro_set_environment.
+    pub fn register() {
+        let mut version: c_uint = 0;
+        // SAFETY: GET_DISK_CONTROL_INTERFACE_VERSION writes an `unsigned`.
+        let ext = unsafe { env_call(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &mut version as *mut c_uint as *mut c_void) } && version >= 1;
+        // SAFETY: both read a static callback table during the call.
+        let ok = if ext {
+            unsafe { env_call(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &EXT as *const DiskControlExt as *mut c_void) }
+        } else {
+            unsafe { env_call(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &PLAIN as *const DiskControl as *mut c_void) }
+        };
+        if !ok {
+            log(RETRO_LOG_WARN, "frontend has no disc control interface");
+        }
+    }
+
+    // The start disc the frontend asked for, taken by the load it was asked for.
+    pub fn take_initial() -> Option<(usize, String)> {
+        lock(&DISCS).initial.take()
+    }
+
+    fn is_m3u(p: &Path) -> bool {
+        p.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u"))
+    }
+
+    fn read_m3u(list: &Path) -> Result<Vec<PathBuf>, String> {
+        let text = std::fs::read_to_string(list).map_err(|e| format!("cannot read {}: {}", list.display(), e))?;
+        let dir = list.parent().map(Path::to_path_buf).unwrap_or_default();
+        let paths: Vec<PathBuf> = text
+            .lines()
+            .map(|l| l.trim().trim_start_matches('\u{feff}'))
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let p = PathBuf::from(l);
+                if p.is_absolute() { p } else { dir.join(p) }
+            })
+            .collect();
+        if paths.is_empty() {
+            return Err(format!("{} lists no disc", list.display()));
+        }
+        Ok(paths)
+    }
+
+    // The disc to boot: an .m3u's start disc, or the content itself. Called from load.
+    pub fn resolve(content: Option<PathBuf>, initial: Option<(usize, String)>) -> Result<Option<PathBuf>, String> {
+        let Some(content) = content else {
+            clear();
+            return Ok(None);
+        };
+        let paths = if is_m3u(&content) { read_m3u(&content)? } else { vec![content] };
+        let index = match initial {
+            Some((i, path)) if i < paths.len() && (path.is_empty() || paths[i] == Path::new(&path)) => i,
+            Some((i, path)) => {
+                log(RETRO_LOG_WARN, &format!("start disc {} ({}) is not in the list; starting on the first", i, path));
+                0
+            }
+            None => 0,
+        };
+        let disc = paths[index].clone();
+        log(RETRO_LOG_INFO, &format!("disc {} of {}: {}", index + 1, paths.len(), disc.display()));
+        let mut d = lock(&DISCS);
+        d.paths = paths;
+        d.index = index;
+        d.inserted = index;
+        d.ejected = false;
+        Ok(Some(disc))
+    }
+
+    // Called from unload: no list outlives its game.
+    pub fn clear() {
+        let mut d = lock(&DISCS);
+        d.paths.clear();
+        d.index = 0;
+        d.inserted = 0;
+        d.ejected = false;
+    }
+
+    unsafe extern "C" fn set_eject_state(ejected: bool) -> bool {
+        guard("set_eject_state", false, true, || {
+            let (path, index) = {
+                let mut d = lock(&DISCS);
+                if ejected || !d.ejected {
+                    d.ejected = ejected;
+                    return true;
+                }
+                d.ejected = false;
+                if d.index == d.inserted || d.index >= d.paths.len() {
+                    return true;
+                }
+                (d.paths[d.index].clone(), d.index)
+            };
+            let mut core = lock(&CORE);
+            let Some(m) = core.machine.as_mut() else { return false };
+            match m.bus.change_disc(&path) {
+                Ok(()) => {
+                    if let Some(spec) = core.spec.as_mut() {
+                        spec.disc = Some(path.clone());
+                    }
+                    lock(&DISCS).inserted = index;
+                    log(RETRO_LOG_INFO, &format!("disc {} in: {}", index + 1, path.display()));
+                    true
+                }
+                Err(e) => {
+                    log(RETRO_LOG_ERROR, &format!("cannot change to disc {}: {}", path.display(), e));
+                    false
+                }
+            }
+        })
+    }
+
+    unsafe extern "C" fn get_eject_state() -> bool {
+        guard("get_eject_state", false, false, || lock(&DISCS).ejected)
+    }
+
+    unsafe extern "C" fn get_image_index() -> c_uint {
+        guard("get_image_index", 0, false, || lock(&DISCS).index as c_uint)
+    }
+
+    // Only with the tray open; an index past the last is no disc.
+    unsafe extern "C" fn set_image_index(index: c_uint) -> bool {
+        guard("set_image_index", false, true, || {
+            let mut d = lock(&DISCS);
+            if !d.ejected {
+                return false;
+            }
+            d.index = index as usize;
+            true
+        })
+    }
+
+    unsafe extern "C" fn get_num_images() -> c_uint {
+        guard("get_num_images", 0, false, || lock(&DISCS).paths.len() as c_uint)
+    }
+
+    unsafe extern "C" fn replace_image_index(index: c_uint, info: *const retro_game_info) -> bool {
+        guard("replace_image_index", false, true, || {
+            let mut d = lock(&DISCS);
+            let i = index as usize;
+            if !d.ejected || i >= d.paths.len() {
+                return false;
+            }
+            // SAFETY: a null `info` removes the disc; otherwise the frontend's, valid for this call.
+            match unsafe { info.as_ref() } {
+                None => {
+                    d.paths.remove(i);
+                    if d.inserted > i {
+                        d.inserted -= 1;
+                    }
+                }
+                Some(g) if !g.path.is_null() => {
+                    // SAFETY: non-null NUL-terminated path string.
+                    d.paths[i] = PathBuf::from(unsafe { CStr::from_ptr(g.path) }.to_string_lossy().into_owned());
+                }
+                Some(_) => return false,
+            }
+            true
+        })
+    }
+
+    unsafe extern "C" fn add_image_index() -> bool {
+        guard("add_image_index", false, true, || {
+            let mut d = lock(&DISCS);
+            if !d.ejected {
+                return false;
+            }
+            d.paths.push(PathBuf::new());
+            true
+        })
+    }
+
+    unsafe extern "C" fn set_initial_image(index: c_uint, path: *const c_char) -> bool {
+        guard("set_initial_image", false, true, || {
+            // SAFETY: null or a NUL-terminated string valid for this call.
+            let p = if path.is_null() { String::new() } else { unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned() };
+            lock(&DISCS).initial = Some((index as usize, p));
+            true
+        })
+    }
+
+    fn copy_out(text: &str, out: *mut c_char, len: usize) -> bool {
+        if out.is_null() || len == 0 {
+            return false;
+        }
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(len - 1);
+        // SAFETY: the frontend's buffer of `len` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out, n);
+            *out.add(n) = 0;
+        }
+        true
+    }
+
+    unsafe extern "C" fn get_image_path(index: c_uint, out: *mut c_char, len: usize) -> bool {
+        guard("get_image_path", false, false, || {
+            let d = lock(&DISCS);
+            d.paths.get(index as usize).is_some_and(|p| copy_out(&p.to_string_lossy(), out, len))
+        })
+    }
+
+    unsafe extern "C" fn get_image_label(index: c_uint, out: *mut c_char, len: usize) -> bool {
+        guard("get_image_label", false, false, || {
+            let d = lock(&DISCS);
+            d.paths
+                .get(index as usize)
+                .and_then(|p| p.file_stem())
+                .is_some_and(|s| copy_out(&s.to_string_lossy(), out, len))
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn m3u_lists_discs_beside_it_and_skips_comments() {
+            let dir = std::env::temp_dir().join(format!("opencdi-m3u-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let list = dir.join("Game.m3u");
+            std::fs::write(&list, "\u{feff}# two discs\r\nGame (Disc 1).chd\r\n\r\n/abs/Game (Disc 2).chd\r\n").unwrap();
+            let paths = read_m3u(&list).unwrap();
+            assert_eq!(paths, vec![dir.join("Game (Disc 1).chd"), PathBuf::from("/abs/Game (Disc 2).chd")]);
+            std::fs::write(&list, "# nothing\n").unwrap();
+            assert!(read_m3u(&list).is_err());
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
