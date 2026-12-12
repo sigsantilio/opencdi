@@ -17,9 +17,9 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use opencdi::audio::{self, AudioLatency, Frame, HostAudioOutput};
 use opencdi::deinterlace::Deinterlacer;
 use opencdi::frontend::{
-    load_bool_preference, load_scale_mode, load_string_preference, pop_action, push_action,
-    save_bool_preference, save_scale_mode, save_string_preference, GuiAction, InputDeviceMode,
-    KeyBindings, ScaleMode,
+    load_bool_preference, load_scale_mode, load_scanlines_mode, load_string_preference, pop_action,
+    push_action, save_bool_preference, save_scale_mode, save_scanlines_mode, save_string_preference,
+    GuiAction, InputDeviceMode, KeyBindings, ScaleMode, ScanlinesMode,
 };
 #[cfg(target_os = "windows")]
 use opencdi::gui;
@@ -111,6 +111,7 @@ Usage: opencdi [options] [disc image (cue, chd, iso, bin)]
   --exclusive-fullscreen   Use exclusive fullscreen mode for lower latency (fallback: borderless)
   --software-renderer      Windows: use GDI software blitter instead of hardware OpenGL presenter
   --deinterlace            Enable optional motion-adaptive de-interlacing for interlaced FMV
+  --scanlines <mode>       CRT scanline overlay: off (default), light (25%), medium (50%), strong (75%)
   --audio-latency <preset> Host audio buffer latency: low (~32ms), normal (~46ms, default), high (~93ms), safe (~186ms)
   --no-menu, --nomenu      Start without the top menu bar (useful for frontends)
   --monitor <n>            Monitor index to display on in fullscreen
@@ -569,6 +570,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--screenshot-dir",
     "--monitor",
     "--video-levels",
+    "--scanlines",
     "--audio-latency",
 ];
 
@@ -842,6 +844,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let force_software_renderer = has_flag("--software-renderer");
     let deinterlace = has_flag("--deinterlace") || load_bool_preference("deinterlace", false);
     let scale_mode = load_scale_mode();
+    let scanlines = flag_value("--scanlines")
+        .map(|v| {
+            ScanlinesMode::from_ini_str(&v).unwrap_or_else(|| {
+                eprintln!("--scanlines takes off, light, medium, or strong");
+                std::process::exit(2);
+            })
+        })
+        .unwrap_or_else(load_scanlines_mode);
     let auto_boot_disc = !has_flag("--no-autoplay") && load_bool_preference("auto_boot_disc", true);
     let auto_update = load_bool_preference("auto_update", true);
     let skip_startup_update = has_flag("--no-auto-update") || max_frames.is_some();
@@ -882,6 +892,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         deinterlace,
         deinterlacer: Deinterlacer::new(),
         scale_mode,
+        scanlines,
         no_menu,
         monitor_index,
         screenshot_dir,
@@ -1133,10 +1144,26 @@ fn blit_aspect(dst: &mut [u32], dst_w: usize, dst_h: usize, src: &[u32], rect: (
             dst_w: w,
             dst_h: h,
         },
+        ScanlinesMode::Off,
     );
 }
 
-fn blit_layout(dst: &mut [u32], dst_w: usize, dst_h: usize, src: &[u32], layout: BlitLayout) {
+#[inline]
+fn apply_scanline_darken(pixel: u32, keep_256: u32) -> u32 {
+    let r = (((pixel >> 16) & 0xFF) * keep_256) >> 8;
+    let g = (((pixel >> 8) & 0xFF) * keep_256) >> 8;
+    let b = ((pixel & 0xFF) * keep_256) >> 8;
+    (pixel & 0xFF00_0000) | (r << 16) | (g << 8) | b
+}
+
+fn blit_layout(
+    dst: &mut [u32],
+    dst_w: usize,
+    dst_h: usize,
+    src: &[u32],
+    layout: BlitLayout,
+    scanlines: ScanlinesMode,
+) {
     dst.fill(0);
     if dst_w == 0 || dst_h == 0 || layout.dst_w == 0 || layout.dst_h == 0 || layout.src_h == 0 {
         return;
@@ -1152,13 +1179,22 @@ fn blit_layout(dst: &mut [u32], dst_w: usize, dst_h: usize, src: &[u32], layout:
     let step_y = ((layout.src_h as f32 / layout.dst_h as f32) * 1024.0) as usize;
     let start_fixed_x = ((vis_x0 as isize - layout.dst_x) as usize) * step_x;
     let mut fixed_y = ((vis_y0 as isize - layout.dst_y) as usize) * step_y;
+    let keep_256 = scanlines.keep_num_256();
     for row in dst.chunks_exact_mut(dst_w).skip(vis_y0).take(vis_y1 - vis_y0) {
         let sy = (layout.src_y + (fixed_y >> 10).min(layout.src_h - 1)).min(SCREEN_HEIGHT - 1);
         let src_row = &src[sy * SCREEN_WIDTH..][..SCREEN_WIDTH];
+        let darken_row = scanlines != ScanlinesMode::Off && (sy & 1) == 1;
         let mut fixed_x = start_fixed_x;
-        for px in &mut row[vis_x0..vis_x1] {
-            *px = src_row[(fixed_x >> 10).min(SCREEN_WIDTH - 1)];
-            fixed_x += step_x;
+        if darken_row {
+            for px in &mut row[vis_x0..vis_x1] {
+                *px = apply_scanline_darken(src_row[(fixed_x >> 10).min(SCREEN_WIDTH - 1)], keep_256);
+                fixed_x += step_x;
+            }
+        } else {
+            for px in &mut row[vis_x0..vis_x1] {
+                *px = src_row[(fixed_x >> 10).min(SCREEN_WIDTH - 1)];
+                fixed_x += step_x;
+            }
         }
         fixed_y += step_y;
     }
@@ -1183,6 +1219,7 @@ struct App {
     deinterlace: bool,
     deinterlacer: Deinterlacer,
     scale_mode: ScaleMode,
+    scanlines: ScanlinesMode,
     no_menu: bool,
     monitor_index: Option<usize>,
     screenshot_dir: PathBuf,
@@ -1482,6 +1519,7 @@ impl App {
             gui::update_exclusive_fullscreen_menu(self.exclusive_fullscreen);
             gui::update_deinterlace_menu(self.deinterlace);
             gui::update_scale_mode_menu(self.scale_mode);
+            gui::update_scanlines_menu(self.scanlines);
             gui::update_auto_boot_menu(self.auto_boot_disc);
             gui::update_auto_update_menu(self.auto_update);
             gui::update_crosshair_menu(self.bindings.crosshair);
@@ -1993,6 +2031,16 @@ impl App {
                         window.request_redraw();
                     }
                     info!("Display scaling mode set to: {}", mode.label());
+                }
+                GuiAction::SetScanlines(mode) => {
+                    self.scanlines = mode;
+                    save_scanlines_mode(mode);
+                    #[cfg(target_os = "windows")]
+                    gui::update_scanlines_menu(mode);
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                    info!("CRT Scanlines set to {}", mode.label());
                 }
                 GuiAction::ToggleAutoBoot => {
                     self.auto_boot_disc = !self.auto_boot_disc;
@@ -2683,7 +2731,7 @@ impl App {
         };
         #[cfg(target_os = "windows")]
         if let Some(gl) = self.gl_presenter.as_mut() {
-            if gl.present(out_fb, size.width, size.height, self.blit_layout) {
+            if gl.present(out_fb, size.width, size.height, self.blit_layout, self.scanlines) {
                 window.pre_present_notify();
                 return;
             }
@@ -2701,7 +2749,7 @@ impl App {
             return;
         }
         if let Ok(mut buffer) = surface.buffer_mut() {
-            blit_layout(&mut buffer, dw, dh, out_fb, self.blit_layout);
+            blit_layout(&mut buffer, dw, dh, out_fb, self.blit_layout, self.scanlines);
             // Wayland: ties the next redraw to a frame callback, so a hidden window is never presented to
             window.pre_present_notify();
             let _ = buffer.present();
@@ -2780,6 +2828,7 @@ impl ApplicationHandler for App {
             gui::update_exclusive_fullscreen_menu(self.exclusive_fullscreen);
             gui::update_deinterlace_menu(self.deinterlace);
             gui::update_scale_mode_menu(self.scale_mode);
+            gui::update_scanlines_menu(self.scanlines);
             gui::update_auto_boot_menu(self.auto_boot_disc);
             gui::update_auto_update_menu(self.auto_update);
             gui::update_crosshair_menu(self.bindings.crosshair);
@@ -3003,7 +3052,7 @@ mod tests {
         let mut src = vec![0u32; SCREEN_WIDTH * SCREEN_HEIGHT];
         src[40 * SCREEN_WIDTH..41 * SCREEN_WIDTH].fill(0xFF11_2233);
         let mut dst = vec![0u32; 800 * 1080];
-        blit_layout(&mut dst, 800, 1080, &src, BlitLayout { src_y: 40, src_h: 480, dst_x: -320, dst_y: 0, dst_w: 1440, dst_h: 1080 });
+        blit_layout(&mut dst, 800, 1080, &src, BlitLayout { src_y: 40, src_h: 480, dst_x: -320, dst_y: 0, dst_w: 1440, dst_h: 1080 }, ScanlinesMode::Off);
         assert_eq!(dst[0], 0xFF11_2233);
         assert_eq!(dst[400], 0xFF11_2233);
         assert_eq!(dst[799], 0xFF11_2233);
@@ -3032,7 +3081,41 @@ mod tests {
         assert_eq!(v(&["--no-autoplay", "disc.cue"]), Some("disc.cue".into()));
         assert_eq!(v(&["disc.cue", "--no-autoplay"]), Some("disc.cue".into()));
         assert_eq!(v(&["--exclusive-fullscreen", "--deinterlace", "disc.cue"]), Some("disc.cue".into()));
+        assert_eq!(v(&["--scanlines", "medium", "disc.cue"]), Some("disc.cue".into()));
         assert_eq!(v(&["--audio-latency", "low", "disc.cue"]), Some("disc.cue".into()));
+    }
+
+    #[test]
+    fn blit_layout_applies_crt_scanlines_on_odd_source_rows() {
+        let mut src = vec![0u32; SCREEN_WIDTH * SCREEN_HEIGHT];
+        for sy in 0..4 {
+            src[sy * SCREEN_WIDTH..][..SCREEN_WIDTH].fill(0xFF80_4020);
+        }
+        let layout = BlitLayout {
+            src_y: 0,
+            src_h: SCREEN_HEIGHT,
+            dst_x: 0,
+            dst_y: 0,
+            dst_w: SCREEN_WIDTH,
+            dst_h: SCREEN_HEIGHT,
+        };
+        let mut dst = vec![0u32; SCREEN_WIDTH * SCREEN_HEIGHT];
+
+        blit_layout(&mut dst, SCREEN_WIDTH, SCREEN_HEIGHT, &src, layout, ScanlinesMode::Off);
+        assert_eq!(dst[0], 0xFF80_4020);
+        assert_eq!(dst[SCREEN_WIDTH], 0xFF80_4020);
+
+        blit_layout(&mut dst, SCREEN_WIDTH, SCREEN_HEIGHT, &src, layout, ScanlinesMode::Light);
+        assert_eq!(dst[0], 0xFF80_4020);
+        assert_eq!(dst[SCREEN_WIDTH], 0xFF60_3018);
+
+        blit_layout(&mut dst, SCREEN_WIDTH, SCREEN_HEIGHT, &src, layout, ScanlinesMode::Medium);
+        assert_eq!(dst[SCREEN_WIDTH * 2], 0xFF80_4020);
+        assert_eq!(dst[SCREEN_WIDTH * 3], 0xFF40_2010);
+
+        blit_layout(&mut dst, SCREEN_WIDTH, SCREEN_HEIGHT, &src, layout, ScanlinesMode::Strong);
+        assert_eq!(dst[0], 0xFF80_4020);
+        assert_eq!(dst[SCREEN_WIDTH], 0xFF20_1008);
     }
 
     #[test]

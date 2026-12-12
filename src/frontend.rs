@@ -527,6 +527,63 @@ impl ScaleMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanlinesMode {
+    #[default]
+    Off,
+    Light,
+    Medium,
+    Strong,
+}
+
+impl ScanlinesMode {
+    pub fn as_ini_str(self) -> &'static str {
+        match self {
+            ScanlinesMode::Off => "off",
+            ScanlinesMode::Light => "light",
+            ScanlinesMode::Medium => "medium",
+            ScanlinesMode::Strong => "strong",
+        }
+    }
+
+    pub fn from_ini_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "0" | "false" => Some(ScanlinesMode::Off),
+            "light" | "25" | "25%" | "low" => Some(ScanlinesMode::Light),
+            "medium" | "50" | "50%" | "on" | "true" | "1" => Some(ScanlinesMode::Medium),
+            "strong" | "75" | "75%" | "high" | "heavy" => Some(ScanlinesMode::Strong),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ScanlinesMode::Off => "Off",
+            ScanlinesMode::Light => "Light (25%)",
+            ScanlinesMode::Medium => "Medium (50%)",
+            ScanlinesMode::Strong => "Strong (75%)",
+        }
+    }
+
+    pub const fn darken_alpha(self) -> f32 {
+        match self {
+            ScanlinesMode::Off => 0.0,
+            ScanlinesMode::Light => 0.25,
+            ScanlinesMode::Medium => 0.50,
+            ScanlinesMode::Strong => 0.75,
+        }
+    }
+
+    pub const fn keep_num_256(self) -> u32 {
+        match self {
+            ScanlinesMode::Off => 256,
+            ScanlinesMode::Light => 192,
+            ScanlinesMode::Medium => 128,
+            ScanlinesMode::Strong => 64,
+        }
+    }
+}
+
 pub enum GuiAction {
     InsertDisc(PathBuf),
     OpenDisc(PathBuf),
@@ -551,6 +608,7 @@ pub enum GuiAction {
     ToggleExclusiveFullscreen,
     ToggleDeinterlace,
     SetScaleMode(ScaleMode),
+    SetScanlines(ScanlinesMode),
     ToggleAutoBoot,
     TakeScreenshot,
     SetVideoMode(crate::mcd212::VideoMode),
@@ -792,6 +850,16 @@ pub fn save_scale_mode(mode: ScaleMode) {
     save_string_preference("scale_mode", mode.as_ini_str());
 }
 
+pub fn load_scanlines_mode() -> ScanlinesMode {
+    load_string_preference("scanlines")
+        .and_then(|v| ScanlinesMode::from_ini_str(&v))
+        .unwrap_or_default()
+}
+
+pub fn save_scanlines_mode(mode: ScanlinesMode) {
+    save_string_preference("scanlines", mode.as_ini_str());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,6 +871,27 @@ mod tests {
         }
         assert_eq!(ScaleMode::from_ini_str("fill_height"), Some(ScaleMode::FitHeight));
         assert_eq!(ScaleMode::from_ini_str("unknown"), None);
+    }
+
+    #[test]
+    fn scanlines_mode_ini_round_trip_and_factors() {
+        for mode in [ScanlinesMode::Off, ScanlinesMode::Light, ScanlinesMode::Medium, ScanlinesMode::Strong] {
+            assert_eq!(ScanlinesMode::from_ini_str(mode.as_ini_str()), Some(mode));
+        }
+        assert_eq!(ScanlinesMode::from_ini_str("none"), Some(ScanlinesMode::Off));
+        assert_eq!(ScanlinesMode::from_ini_str("25%"), Some(ScanlinesMode::Light));
+        assert_eq!(ScanlinesMode::from_ini_str("on"), Some(ScanlinesMode::Medium));
+        assert_eq!(ScanlinesMode::from_ini_str("75%"), Some(ScanlinesMode::Strong));
+        assert_eq!(ScanlinesMode::from_ini_str("bogus"), None);
+
+        assert_eq!(ScanlinesMode::Off.darken_alpha(), 0.0);
+        assert_eq!(ScanlinesMode::Light.darken_alpha(), 0.25);
+        assert_eq!(ScanlinesMode::Medium.darken_alpha(), 0.50);
+        assert_eq!(ScanlinesMode::Strong.darken_alpha(), 0.75);
+        assert_eq!(ScanlinesMode::Off.keep_num_256(), 256);
+        assert_eq!(ScanlinesMode::Light.keep_num_256(), 192);
+        assert_eq!(ScanlinesMode::Medium.keep_num_256(), 128);
+        assert_eq!(ScanlinesMode::Strong.keep_num_256(), 64);
     }
 
     #[test]

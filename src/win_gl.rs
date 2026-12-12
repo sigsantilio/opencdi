@@ -17,11 +17,16 @@ const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_BLEND: u32 = 0x0BE2;
 const GL_DEPTH_TEST: u32 = 0x0B71;
 const GL_NEAREST: i32 = 0x2600;
+const GL_LINEAR: i32 = 0x2601;
+const GL_REPEAT: i32 = 0x2901;
 const GL_CLAMP_TO_EDGE: i32 = 0x812F;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_WRAP_S: u32 = 0x2802;
 const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+const GL_SRC_ALPHA: u32 = 0x0302;
+const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+const GL_RGBA: u32 = 0x1908;
 const GL_RGBA8: i32 = 0x8058;
 const GL_BGRA_EXT: u32 = 0x80E1;
 const GL_UNPACK_ROW_LENGTH: u32 = 0x0CF2;
@@ -86,6 +91,7 @@ unsafe extern "system" {
     fn glPixelStorei(pname: u32, param: i32);
     fn glEnable(cap: u32);
     fn glDisable(cap: u32);
+    fn glBlendFunc(sfactor: u32, dfactor: u32);
     fn glViewport(x: i32, y: i32, width: i32, height: i32);
     fn glClearColor(red: f32, green: f32, blue: f32, alpha: f32);
     fn glClear(mask: u32);
@@ -116,11 +122,16 @@ pub(crate) fn compute_quad_ndc_uv(win_w: u32, win_h: u32, layout: crate::BlitLay
     Some(([x0, x1, y_top, y_bot], [0.0, 1.0, v_top, v_bot]))
 }
 
+pub(crate) fn compute_scanline_v_repeat(layout: crate::BlitLayout) -> f32 {
+    (layout.src_h as f32) * 0.5
+}
+
 pub(crate) struct WinGlPresenter {
     hwnd: *mut c_void,
     hdc: *mut c_void,
     hglrc: *mut c_void,
     tex: u32,
+    scanline_tex: u32,
 }
 
 impl WinGlPresenter {
@@ -198,12 +209,49 @@ impl WinGlPresenter {
                 GL_UNSIGNED_BYTE,
                 std::ptr::null(),
             );
+
+            let mut scanline_tex = 0u32;
+            glGenTextures(1, &mut scanline_tex);
+            if scanline_tex == 0 {
+                glDeleteTextures(1, &tex);
+                wglMakeCurrent(std::ptr::null_mut(), std::ptr::null_mut());
+                wglDeleteContext(hglrc);
+                ReleaseDC(hwnd, hdc);
+                return Err("glGenTextures(scanline) failed".into());
+            }
+            glBindTexture(GL_TEXTURE_2D, scanline_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+            let scanline_px: [u8; 8] = [
+                255, 255, 255, 0,   // even half of logical scanline: transparent
+                255, 255, 255, 255, // odd half of logical scanline: darkened by alpha
+            ];
+            glTexImage2D(
+                GL_TEXTURE_2D,
+                0,
+                GL_RGBA8,
+                1,
+                2,
+                0,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                scanline_px.as_ptr() as *const c_void,
+            );
             info!("Win32 OpenGL presenter initialised (hardware SwapBuffers + RTSS/Exclusive Fullscreen ready)");
-            Ok(Self { hwnd, hdc, hglrc, tex })
+            Ok(Self { hwnd, hdc, hglrc, tex, scanline_tex })
         }
     }
 
-    pub fn present(&mut self, src: &[u32], win_w: u32, win_h: u32, layout: crate::BlitLayout) -> bool {
+    pub fn present(
+        &mut self,
+        src: &[u32],
+        win_w: u32,
+        win_h: u32,
+        layout: crate::BlitLayout,
+        scanlines: opencdi::frontend::ScanlinesMode,
+    ) -> bool {
         if win_w == 0 || win_h == 0 || src.len() < SCREEN_WIDTH * SCREEN_HEIGHT {
             return true;
         }
@@ -244,6 +292,25 @@ impl WinGlPresenter {
             glTexCoord2f(u0, v_bot);
             glVertex2f(x0, y_bot);
             glEnd();
+            if scanlines != opencdi::frontend::ScanlinesMode::Off {
+                let v_rep = compute_scanline_v_repeat(layout);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                glBindTexture(GL_TEXTURE_2D, self.scanline_tex);
+                glColor4f(0.0, 0.0, 0.0, scanlines.darken_alpha());
+                glBegin(GL_QUADS);
+                glTexCoord2f(0.0, 0.0);
+                glVertex2f(x0, y_top);
+                glTexCoord2f(1.0, 0.0);
+                glVertex2f(x1, y_top);
+                glTexCoord2f(1.0, v_rep);
+                glVertex2f(x1, y_bot);
+                glTexCoord2f(0.0, v_rep);
+                glVertex2f(x0, y_bot);
+                glEnd();
+                glColor4f(1.0, 1.0, 1.0, 1.0);
+                glDisable(GL_BLEND);
+            }
             SwapBuffers(self.hdc) != 0
         }
     }
@@ -253,6 +320,9 @@ impl Drop for WinGlPresenter {
     fn drop(&mut self) {
         unsafe {
             let _ = wglMakeCurrent(self.hdc, self.hglrc);
+            if self.scanline_tex != 0 {
+                glDeleteTextures(1, &self.scanline_tex);
+            }
             if self.tex != 0 {
                 glDeleteTextures(1, &self.tex);
             }
@@ -291,5 +361,14 @@ mod tests {
         // Zero-sized window safely returns None.
         let empty = compute_blit_layout(0, 0, 560, ScaleMode::Integer);
         assert!(compute_quad_ndc_uv(0, 0, empty).is_none());
+    }
+
+    #[test]
+    fn scanline_v_repeat_matches_logical_scanlines() {
+        let pal = compute_blit_layout(1920, 1080, 560, ScaleMode::FitWindow);
+        assert_eq!(compute_scanline_v_repeat(pal), 280.0);
+
+        let ntsc_fh = compute_blit_layout(1920, 1080, 480, ScaleMode::FitHeight);
+        assert_eq!(compute_scanline_v_repeat(ntsc_fh), 240.0);
     }
 }

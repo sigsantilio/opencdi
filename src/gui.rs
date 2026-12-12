@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use log::info;
 
-use crate::frontend::{push_action, GamepadAction, GamepadButton, GuiAction, InputDeviceMode, InputProfile, KeyBindings, ScaleMode};
+use crate::frontend::{push_action, GamepadAction, GamepadButton, GuiAction, InputDeviceMode, InputProfile, KeyBindings, ScaleMode, ScanlinesMode};
 
 pub const ID_FILE_INSERT: usize = 1000;
 pub const ID_FILE_OPEN: usize = 1001;
@@ -59,6 +59,10 @@ pub const ID_VIDEO_DEINTERLACE: usize = 1035;
 pub const ID_VIDEO_SCALE_FIT_WINDOW: usize = 1036;
 pub const ID_VIDEO_SCALE_FIT_HEIGHT: usize = 1037;
 pub const ID_VIDEO_SCALE_INTEGER: usize = 1038;
+pub const ID_VIDEO_SCANLINES_OFF: usize = 1045;
+pub const ID_VIDEO_SCANLINES_LIGHT: usize = 1046;
+pub const ID_VIDEO_SCANLINES_MEDIUM: usize = 1047;
+pub const ID_VIDEO_SCANLINES_STRONG: usize = 1048;
 pub const ID_EMU_WAITSTATES: usize = 1050;
 pub const ID_EMU_DVC: usize = 1051;
 pub const ID_EMU_AUTO_BOOT: usize = 1052;
@@ -626,6 +630,28 @@ pub fn update_scale_mode_menu(mode: ScaleMode) {
     }
 }
 
+pub fn update_scanlines_menu(mode: ScanlinesMode) {
+    unsafe {
+        if !MENU_HANDLE.is_null() {
+            for (id, target) in [
+                (ID_VIDEO_SCANLINES_OFF, ScanlinesMode::Off),
+                (ID_VIDEO_SCANLINES_LIGHT, ScanlinesMode::Light),
+                (ID_VIDEO_SCANLINES_MEDIUM, ScanlinesMode::Medium),
+                (ID_VIDEO_SCANLINES_STRONG, ScanlinesMode::Strong),
+            ] {
+                CheckMenuItem(
+                    MENU_HANDLE,
+                    id as u32,
+                    MF_BYCOMMAND | if mode == target { MF_CHECKED } else { MF_UNCHECKED },
+                );
+            }
+            if !OWNER_HWND.is_null() {
+                DrawMenuBar(OWNER_HWND);
+            }
+        }
+    }
+}
+
 pub fn update_auto_boot_menu(enabled: bool) {
     unsafe {
         if !MENU_HANDLE.is_null() {
@@ -949,6 +975,22 @@ unsafe extern "system" fn custom_wndproc(
                 push_action(GuiAction::SetScaleMode(ScaleMode::Integer));
                 return 0;
             }
+            ID_VIDEO_SCANLINES_OFF => {
+                push_action(GuiAction::SetScanlines(ScanlinesMode::Off));
+                return 0;
+            }
+            ID_VIDEO_SCANLINES_LIGHT => {
+                push_action(GuiAction::SetScanlines(ScanlinesMode::Light));
+                return 0;
+            }
+            ID_VIDEO_SCANLINES_MEDIUM => {
+                push_action(GuiAction::SetScanlines(ScanlinesMode::Medium));
+                return 0;
+            }
+            ID_VIDEO_SCANLINES_STRONG => {
+                push_action(GuiAction::SetScanlines(ScanlinesMode::Strong));
+                return 0;
+            }
             ID_VIDEO_SCREENSHOT => {
                 push_action(GuiAction::TakeScreenshot);
                 return 0;
@@ -1213,6 +1255,12 @@ pub fn attach_gui_menu(
         AppendMenuW(video_menu, MF_STRING, ID_VIDEO_FULLSCREEN, to_wide("Fullscreen\tF11 / Alt+Enter").as_ptr());
         AppendMenuW(video_menu, MF_STRING, ID_VIDEO_EXCLUSIVE_FULLSCREEN, to_wide("Exclusive Fullscreen (Lower Latency)").as_ptr());
         AppendMenuW(video_menu, MF_STRING, ID_VIDEO_DEINTERLACE, to_wide("De-interlacing (Motion-Adaptive FMV)").as_ptr());
+        let scanlines_menu = CreatePopupMenu();
+        AppendMenuW(scanlines_menu, MF_STRING | MF_CHECKED, ID_VIDEO_SCANLINES_OFF, to_wide(ScanlinesMode::Off.label()).as_ptr());
+        AppendMenuW(scanlines_menu, MF_STRING, ID_VIDEO_SCANLINES_LIGHT, to_wide(ScanlinesMode::Light.label()).as_ptr());
+        AppendMenuW(scanlines_menu, MF_STRING, ID_VIDEO_SCANLINES_MEDIUM, to_wide(ScanlinesMode::Medium.label()).as_ptr());
+        AppendMenuW(scanlines_menu, MF_STRING, ID_VIDEO_SCANLINES_STRONG, to_wide(ScanlinesMode::Strong.label()).as_ptr());
+        AppendMenuW(video_menu, MF_POPUP, scanlines_menu as usize, to_wide("CRT Scanlines").as_ptr());
         let scale_menu = CreatePopupMenu();
         AppendMenuW(scale_menu, MF_STRING | MF_CHECKED, ID_VIDEO_SCALE_FIT_WINDOW, to_wide(ScaleMode::FitWindow.label()).as_ptr());
         AppendMenuW(scale_menu, MF_STRING, ID_VIDEO_SCALE_FIT_HEIGHT, to_wide(ScaleMode::FitHeight.label()).as_ptr());
