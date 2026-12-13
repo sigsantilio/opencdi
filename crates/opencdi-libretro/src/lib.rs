@@ -664,6 +664,9 @@ pub extern "C" fn retro_set_environment(cb: retro_environment_t) {
         }
         // SAFETY: SET_CONTROLLER_INFO reads a terminated `retro_controller_info` array; it is static.
         unsafe { env_call(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, input::CONTROLLER_INFO.0.as_ptr() as *mut c_void) };
+        let mut support_achievements = true;
+        // SAFETY: SET_SUPPORT_ACHIEVEMENTS reads a `bool`.
+        unsafe { env_call(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &mut support_achievements as *mut bool as *mut c_void) };
         disc_control::register();
         let mut version: c_uint = 0;
         // SAFETY: GET_CORE_OPTIONS_VERSION writes an `unsigned`.
@@ -768,27 +771,80 @@ pub extern "C" fn retro_set_controller_port_device(port: c_uint, device: c_uint)
 
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_reset() {
-    guard("retro_reset", (), true, || {
+    let descriptors = guard("retro_reset", None, true, || {
         let mut core = lock(&CORE);
-        let Some(spec) = core.spec.clone() else { return };
+        let Some(spec) = core.spec.clone() else { return None };
         match boot(&spec) {
             Ok(mut m) => {
                 if let Some(old) = core.machine.as_mut() {
-                    m.bus.nvram.ram = old.bus.nvram.ram; // reset keeps the battery-backed RAM the frontend saves
-                    if let (Some(n), Some(o)) = (m.bus.mono4.as_deref_mut(), old.bus.mono4.as_deref_mut()) {
-                        std::mem::swap(&mut n.nvram.ram, &mut o.nvram.ram); // same buffer, so the frontend's save RAM pointer stays valid
-                    }
+                    preserve_ram_buffers_on_reset(&mut m, old);
                 }
+                let descs = build_memory_descriptors(&mut m);
                 core.machine = Some(m);
                 core.input.reset();
                 core.autoplay.reset();
                 core.deinterlacer.reset();
                 core.frames_out = 0;
                 core.rtc_seeded = false;
+                Some(descs)
             }
-            Err(e) => log(RETRO_LOG_ERROR, &format!("reset failed: {}", e)),
+            Err(e) => {
+                log(RETRO_LOG_ERROR, &format!("reset failed: {}", e));
+                None
+            }
         }
-    })
+    });
+    if let Some(descs) = descriptors {
+        publish_memory_descriptors(&descs);
+    }
+}
+
+fn build_memory_descriptors(m: &mut Machine) -> Vec<retro_memory_descriptor> {
+    let flags = RETRO_MEMDESC_SYSTEM_RAM | RETRO_MEMDESC_BIGENDIAN;
+    let desc = |start: usize, buf: &mut [u8]| retro_memory_descriptor {
+        flags,
+        ptr: buf.as_mut_ptr() as *mut c_void,
+        offset: 0,
+        start,
+        select: 0,
+        disconnect: 0,
+        len: buf.len(),
+        addrspace: std::ptr::null(),
+    };
+    let mut out = vec![
+        desc(0x000000, &mut m.bus.mcd212.plane_a[..]),
+        desc(0x200000, &mut m.bus.mcd212.plane_b[..]),
+    ];
+    if m.bus.dvc.is_fitted() {
+        out.push(desc(0xD00000, &mut m.bus.dvc.ram1[..]));
+    }
+    out
+}
+
+fn publish_memory_descriptors(descriptors: &[retro_memory_descriptor]) {
+    let map = retro_memory_map {
+        descriptors: descriptors.as_ptr(),
+        num_descriptors: descriptors.len() as c_uint,
+    };
+    // SAFETY: SET_MEMORY_MAPS reads `retro_memory_map` synchronously and copies the array.
+    unsafe { env_call(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map as *const retro_memory_map as *mut c_void) };
+}
+
+// Reset keeps the host allocations backing RAM and NVRAM so SET_MEMORY_MAPS and SAVE_RAM pointers stay valid.
+fn preserve_ram_buffers_on_reset(fresh: &mut Machine, old: &mut Machine) {
+    fn reuse<const N: usize>(fresh_buf: &mut Box<[u8; N]>, old_buf: &mut Box<[u8; N]>) {
+        old_buf.copy_from_slice(&fresh_buf[..]);
+        std::mem::swap(fresh_buf, old_buf);
+    }
+    reuse(&mut fresh.bus.mcd212.plane_a, &mut old.bus.mcd212.plane_a);
+    reuse(&mut fresh.bus.mcd212.plane_b, &mut old.bus.mcd212.plane_b);
+    reuse(&mut fresh.bus.sys_ram, &mut old.bus.sys_ram);
+    reuse(&mut fresh.bus.dvc.ram1, &mut old.bus.dvc.ram1);
+    reuse(&mut fresh.bus.dvc.ram2, &mut old.bus.dvc.ram2);
+    fresh.bus.nvram.ram = old.bus.nvram.ram;
+    if let (Some(n), Some(o)) = (fresh.bus.mono4.as_deref_mut(), old.bus.mono4.as_deref_mut()) {
+        std::mem::swap(&mut n.nvram.ram, &mut o.nvram.ram);
+    }
 }
 
 // Sends the frames the emulation made this frame, hard-clipped to 16 bits.
@@ -1066,6 +1122,9 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     core.rtc_seeded = false;
     core.frames_out = 0;
     core.state_size = 0;
+    let descs = core.machine.as_mut().map(build_memory_descriptors).unwrap_or_default();
+    drop(core);
+    publish_memory_descriptors(&descs);
     Ok(())
 }
 
@@ -1333,6 +1392,53 @@ mod tests {
         a2.load_or_launched(&mut r2);
         let m = Machine::new();
         assert!(!a2.holds_pointer(&m), "no cdrom inserted -> holds_pointer is false");
+    }
+
+    #[test]
+    fn memory_descriptors_expose_cdi_ram_and_optional_dvc() {
+        let mut m = Machine::new();
+        let without_dvc = build_memory_descriptors(&mut m);
+        assert_eq!(without_dvc.len(), 2);
+        assert_eq!(without_dvc[0].start, 0x000000);
+        assert_eq!(without_dvc[0].len, 512 * 1024);
+        assert_eq!(without_dvc[0].ptr, m.bus.mcd212.plane_a.as_mut_ptr() as *mut c_void);
+        assert_eq!(without_dvc[0].select, 0);
+        assert_eq!(without_dvc[0].flags, RETRO_MEMDESC_SYSTEM_RAM | RETRO_MEMDESC_BIGENDIAN);
+        assert_eq!(without_dvc[1].start, 0x200000);
+        assert_eq!(without_dvc[1].len, 512 * 1024);
+        assert_eq!(without_dvc[1].ptr, m.bus.mcd212.plane_b.as_mut_ptr() as *mut c_void);
+
+        m.bus.dvc.rom = Some(Box::new([0u8; bios::DVC_ROM_SIZE]));
+        let with_dvc = build_memory_descriptors(&mut m);
+        assert_eq!(with_dvc.len(), 3);
+        assert_eq!(with_dvc[2].start, 0xD00000);
+        assert_eq!(with_dvc[2].len, 1024 * 1024);
+        assert_eq!(with_dvc[2].ptr, m.bus.dvc.ram1.as_mut_ptr() as *mut c_void);
+    }
+
+    #[test]
+    fn reset_preserves_ram_buffer_pointers_while_resetting_contents() {
+        let mut old = Machine::new();
+        old.bus.mcd212.plane_a[128] = 0xAA;
+        old.bus.mcd212.plane_b[256] = 0xBB;
+        old.bus.dvc.ram1[512] = 0xCC;
+        old.bus.nvram.ram[42] = 0x77;
+
+        let ptr_a = old.bus.mcd212.plane_a.as_ptr();
+        let ptr_b = old.bus.mcd212.plane_b.as_ptr();
+        let ptr_dvc = old.bus.dvc.ram1.as_ptr();
+
+        let mut fresh = Machine::new();
+        fresh.bus.mcd212.plane_a[128] = 0x11;
+        preserve_ram_buffers_on_reset(&mut fresh, &mut old);
+
+        assert_eq!(fresh.bus.mcd212.plane_a.as_ptr(), ptr_a);
+        assert_eq!(fresh.bus.mcd212.plane_b.as_ptr(), ptr_b);
+        assert_eq!(fresh.bus.dvc.ram1.as_ptr(), ptr_dvc);
+        assert_eq!(fresh.bus.mcd212.plane_a[128], 0x11);
+        assert_eq!(fresh.bus.mcd212.plane_b[256], 0x00);
+        assert_eq!(fresh.bus.dvc.ram1[512], 0x00);
+        assert_eq!(fresh.bus.nvram.ram[42], 0x77);
     }
 
     #[cfg(unix)]

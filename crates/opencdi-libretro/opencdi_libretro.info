@@ -5,7 +5,7 @@ supported_extensions = "cue|chd|bin|iso|m3u"
 corename = "OpenCDI"
 license = "MIT"
 permissions = ""
-display_version = "0.4.4"
+display_version = "0.4.5"
 categories = "Emulator"
 
 # Hardware Information
@@ -21,7 +21,7 @@ savestate = "true"
 savestate_features = "deterministic"
 cheats = "false"
 input_descriptors = "true"
-memory_descriptors = "false"
+memory_descriptors = "true"
 libretro_saves = "true"
 core_options = "true"
 core_options_version = "1.0"
@@ -61,6 +61,6 @@ firmware9_desc = "impega.rom (IMPEG Digital Video Cartridge, CD-i 490 only, for 
 firmware9_path = "impega.rom"
 firmware9_opt = "true"
 
-notes = "(!) One Mono-I system ROM is required; any one of the system ROM files above will do. With core option CD-i 490 BIOS on, cdi490a.rom also works when no Mono-I ROM is found.|(!) cdi220b.rom (md5): ac0d468be366779c9df633be98da250a|(!) cdi200.rom (md5): 2969341396aa61e0143dc2351aaa6ef6|(!) cdi220.rom (md5): ac80a92c988ce07fbd6a8f21ded34cf1 (truncated, use cdi220b.rom)|(!) cdi490a.rom (md5): f0f4e0bf948930b50be8f97730463e34 or word-swapped 0e341073c04879b8dfb690c1b9568275|(!) vmpega.rom (md5): 53ba3bf7443187a657baa272d01d3771 (optional, needed by Digital Video titles such as The Lost Ride on Mono-I)|(!) impega.rom (md5): 05130da2e9fbb72d6e761534973d09fc (optional, the Digital Video cartridge for the CD-i 490)|[i] Core option DVC cartridge: auto (default) fits vmpega.rom (or impega.rom on the CD-i 490) when found, off leaves it out; takes effect when content is loaded.|[i] Word-swapped dumps are fixed on load; zip MD5s depend on the packer, the ROMs inside are checked.|[i] The core log names the file it used and why any other was skipped."
+notes = "(!) One Mono-I system ROM is required; any one of the system ROM files above will do. With core option CD-i 490 BIOS on, cdi490a.rom also works when no Mono-I ROM is found.|(!) cdi220b.rom (md5): ac0d468be366779c9df633be98da250a|(!) cdi200.rom (md5): 2969341396aa61e0143dc2351aaa6ef6|(!) cdi220.rom (md5): ac80a92c988ce07fbd6a8f21ded34cf1 (truncated, use cdi220b.rom)|(!) cdi490a.rom (md5): f0f4e0bf948930b50be8f97730463e34 or word-swapped 0e341073c04879b8dfb690c1b9568275|(!) vmpega.rom (md5): 53ba3bf7443187a657baa272d01d3771 (optional, needed by Digital Video titles such as The Lost Ride on Mono-I)|(!) impega.rom (md5): 05130da2e9fbb72d6e761534973d09fc (optional, the Digital Video cartridge for the CD-i 490)|[i] Core option DVC cartridge: auto (default) fits vmpega.rom (or impega.rom on the CD-i 490) when found, off leaves it out; takes effect when content is loaded.|[i] Word-swapped dumps are fixed on load; zip MD5s depend on the packer, the ROMs inside are checked.|[i] Multi-disc titles can be loaded via .m3u playlists and swapped from RetroArch's Disc Control menu.|[i] The core log names the file it used and why any other was skipped."
 
 description = "OpenCDI is a Philips CD-i emulator written in Rust supporting Mono-I (CD-i 200/220) and experimental Mono-IV (CD-i 490) hardware, CD-RTOS booting, ADPCM/CDDA audio, Digital Video Cartridge (VMPEG/IMPEG) MPEG-1 FMV decoding, and deterministic savestates."

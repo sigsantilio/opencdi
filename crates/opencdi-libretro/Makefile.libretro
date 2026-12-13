@@ -1,0 +1,88 @@
+# Portable Makefile wrapper for OpenCDi's libretro core (built with Cargo).
+# Invokable from the repository root (`make -C crates/opencdi-libretro -f Makefile.libretro`)
+# or directly inside `crates/opencdi-libretro`.
+
+TARGET_NAME := opencdi
+CARGO ?= cargo
+CARGO_FLAGS ?= --release
+
+ifeq ($(platform),)
+	platform = unix
+	ifeq ($(shell uname -a),)
+		platform = win
+	else ifneq ($(findstring MINGW,$(shell uname -a)),)
+		platform = win
+	else ifneq ($(findstring Darwin,$(shell uname -a)),)
+		platform = osx
+	else ifneq ($(findstring win,$(shell uname -a)),)
+		platform = win
+	endif
+endif
+
+EXT ?= so
+RUST_TARGET ?=
+
+ifneq ($(findstring osx,$(platform)),)
+	EXT := dylib
+	ifeq ($(platform),osx-arm64)
+		RUST_TARGET := aarch64-apple-darwin
+	else ifeq ($(platform),osx-x64)
+		RUST_TARGET := x86_64-apple-darwin
+	endif
+else ifneq ($(findstring win,$(platform)),)
+	EXT := dll
+	ifeq ($(platform),win32)
+		RUST_TARGET := i686-pc-windows-gnu
+	else ifneq ($(findstring msvc,$(platform)),)
+		RUST_TARGET := x86_64-pc-windows-msvc
+	else
+		RUST_TARGET := x86_64-pc-windows-gnu
+	endif
+else ifneq ($(findstring android,$(platform)),)
+	EXT := so
+	ifeq ($(platform),android-arm64)
+		RUST_TARGET := aarch64-linux-android
+	else ifeq ($(platform),android-armv7)
+		RUST_TARGET := armv7-linux-androideabi
+	else ifeq ($(platform),android-x86_64)
+		RUST_TARGET := x86_64-linux-android
+	else ifeq ($(platform),android-x86)
+		RUST_TARGET := i686-linux-android
+	endif
+else
+	EXT := so
+	ifeq ($(platform),linux-arm64)
+		RUST_TARGET := aarch64-unknown-linux-gnu
+	else ifeq ($(platform),linux-armv7)
+		RUST_TARGET := armv7-unknown-linux-gnueabihf
+	endif
+endif
+
+TARGET := $(TARGET_NAME)_libretro.$(EXT)
+WORKSPACE_ROOT := ../..
+
+ifneq ($(RUST_TARGET),)
+	TARGET_FLAG := --target $(RUST_TARGET)
+	CARGO_OUT_DIR := $(WORKSPACE_ROOT)/target/$(RUST_TARGET)/release
+else
+	TARGET_FLAG :=
+	CARGO_OUT_DIR := $(WORKSPACE_ROOT)/target/release
+endif
+
+ifeq ($(EXT),dll)
+	CARGO_ARTIFACT := $(CARGO_OUT_DIR)/opencdi_libretro.dll
+else ifeq ($(EXT),dylib)
+	CARGO_ARTIFACT := $(CARGO_OUT_DIR)/libopencdi_libretro.dylib
+else
+	CARGO_ARTIFACT := $(CARGO_OUT_DIR)/libopencdi_libretro.so
+endif
+
+.PHONY: all clean
+
+all:
+	$(CARGO) build $(CARGO_FLAGS) -p opencdi-libretro $(TARGET_FLAG)
+	cp "$(CARGO_ARTIFACT)" "$(TARGET)"
+
+clean:
+	rm -f "$(TARGET)"
+	$(CARGO) clean -p opencdi-libretro

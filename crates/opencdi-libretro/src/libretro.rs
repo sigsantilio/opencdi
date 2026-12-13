@@ -43,6 +43,7 @@ pub const RETRO_MEMORY_RTC: c_uint = 1;
 pub const RETRO_MEMORY_SYSTEM_RAM: c_uint = 2;
 pub const RETRO_MEMORY_VIDEO_RAM: c_uint = 3;
 
+pub const RETRO_ENVIRONMENT_EXPERIMENTAL: c_uint = 0x10000;
 pub const RETRO_ENVIRONMENT_SET_MESSAGE: c_uint = 6;
 pub const RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: c_uint = 9;
 pub const RETRO_ENVIRONMENT_GET_VARIABLE: c_uint = 15;
@@ -54,9 +55,36 @@ pub const RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: c_uint = 18;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: c_uint = 27;
 pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: c_uint = 31;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
+pub const RETRO_ENVIRONMENT_SET_MEMORY_MAPS: c_uint = 36 | RETRO_ENVIRONMENT_EXPERIMENTAL;
+pub const RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS: c_uint = 42 | RETRO_ENVIRONMENT_EXPERIMENTAL;
 pub const RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: c_uint = 52;
 pub const RETRO_ENVIRONMENT_SET_CORE_OPTIONS: c_uint = 53;
 pub const RETRO_NUM_CORE_OPTION_VALUES_MAX: usize = 128;
+
+pub const RETRO_MEMDESC_CONST: u64 = 1 << 0;
+pub const RETRO_MEMDESC_BIGENDIAN: u64 = 1 << 1;
+pub const RETRO_MEMDESC_SYSTEM_RAM: u64 = 1 << 2;
+pub const RETRO_MEMDESC_SAVE_RAM: u64 = 1 << 3;
+pub const RETRO_MEMDESC_VIDEO_RAM: u64 = 1 << 4;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_memory_descriptor {
+    pub flags: u64,
+    pub ptr: *mut c_void,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    pub addrspace: *const c_char,
+}
+
+#[repr(C)]
+pub struct retro_memory_map {
+    pub descriptors: *const retro_memory_descriptor,
+    pub num_descriptors: c_uint,
+}
 
 pub const RETRO_LOG_DEBUG: c_uint = 0;
 pub const RETRO_LOG_INFO: c_uint = 1;
@@ -223,6 +251,30 @@ mod tests {
         assert_eq!(size_of::<retro_audio_sample_batch_t>(), P);
         assert_eq!(size_of::<retro_input_state_t>(), P);
         assert_eq!(size_of::<retro_log_printf_t>(), P);
+    }
+
+    #[test]
+    fn memory_descriptor_layout() {
+        assert_eq!(offset_of!(retro_memory_descriptor, flags), 0);
+        assert_eq!(offset_of!(retro_memory_descriptor, ptr), 8usize.div_ceil(P) * P);
+        let p_off = 8usize.div_ceil(P) * P;
+        assert_eq!(offset_of!(retro_memory_descriptor, offset), p_off + P);
+        assert_eq!(offset_of!(retro_memory_descriptor, start), p_off + 2 * P);
+        assert_eq!(offset_of!(retro_memory_descriptor, select), p_off + 3 * P);
+        assert_eq!(offset_of!(retro_memory_descriptor, disconnect), p_off + 4 * P);
+        assert_eq!(offset_of!(retro_memory_descriptor, len), p_off + 5 * P);
+        assert_eq!(offset_of!(retro_memory_descriptor, addrspace), p_off + 6 * P);
+        assert_eq!(size_of::<retro_memory_descriptor>(), p_off + 7 * P);
+        assert_eq!(align_of::<retro_memory_descriptor>(), align_of::<u64>().max(P));
+    }
+
+    #[test]
+    fn memory_map_layout() {
+        let a = align_of::<c_uint>().max(P);
+        assert_eq!(offset_of!(retro_memory_map, descriptors), 0);
+        assert_eq!(offset_of!(retro_memory_map, num_descriptors), P);
+        assert_eq!(size_of::<retro_memory_map>(), (P + size_of::<c_uint>()).div_ceil(a) * a);
+        assert_eq!(align_of::<retro_memory_map>(), a);
     }
 }
 
