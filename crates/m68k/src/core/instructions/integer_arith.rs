@@ -674,8 +674,10 @@ impl CpuCore {
             Size::Byte => (self.d(reg) as i8 as i32, bound as i8 as i32),
         };
 
-        // Flags: N reflects sign of Dn, Z cleared, V/C cleared
-        self.n_flag = if val < 0 { 0x80 } else { 0 };
+        // Flags: N reflects sign of Dn when a bound is violated and is left alone otherwise, Z/V/C cleared
+        if val > limit || val < 0 {
+            self.n_flag = if val < 0 { 0x80 } else { 0 };
+        }
         self.not_z_flag = 1; // Z cleared
         self.v_flag = 0;
         self.c_flag = 0;
