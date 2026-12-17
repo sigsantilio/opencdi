@@ -859,6 +859,28 @@ impl Dvc {
         self.fma_last_header = 0;
     }
 
+    pub fn display_period_for(vsync_hz: f64) -> u16 {
+        if vsync_hz < 55.0 { 1800 } else { 1500 } // 45 kHz ticks per 25 Hz PAL or 30 Hz NTSC frame
+    }
+
+    fn refresh_display_period(&mut self) {
+        self.set_fmv_word(FMV_DISPLAY_PERIOD, Self::display_period_for(self.vsync_hz));
+    }
+
+    pub fn set_vsync_hz(&mut self, hz: f64) {
+        let changed = Self::display_period_for(hz) != Self::display_period_for(self.vsync_hz);
+        self.vsync_hz = hz;
+        if changed {
+            self.refresh_display_period();
+        }
+    }
+
+    fn sync_picture_period(&mut self, fps: f64) {
+        if fps > 0.0 {
+            self.set_fmv_word(FMV_PICTURE_PERIOD, (90_000.0 / fps).round() as u16);
+        }
+    }
+
     pub fn reset_regs(&mut self) {
         self.fma_regs.fill(0);
         self.fmv_regs.fill(0);
@@ -877,7 +899,7 @@ impl Dvc {
         self.set_fmv_word(0x5E, 0x2000); // FIFO Ready
         self.set_fmv_word(0x9E, 0xFE96); // Dec delay
         self.set_fmv_word(FMV_PICTURE_PERIOD, 3600); // 25 fps PAL in 90 kHz units (3600 >> 2 = 900 ticks at 22.5 kHz)
-        self.set_fmv_word(FMV_DISPLAY_PERIOD, 1800); // 25 fps PAL (0x0708)
+        self.refresh_display_period();
         self.set_fmv_word(0xAC, 1800);               // Frame rate ratio (word 0x56)
 
         // Offsets & sizes
@@ -1814,6 +1836,7 @@ impl Dvc {
                 self.last_seq_par = decoder.pixel_aspect_ratio();
                 if self.last_seq_fps > 0.0 {
                     self.fps = self.last_seq_fps;
+                    self.sync_picture_period(self.fps);
                 }
             }
         }
@@ -1963,6 +1986,7 @@ impl Dvc {
         if let Some(ref d) = self.video_decoder {
             if d.framerate() > 0.0 {
                 self.fps = d.framerate();
+                self.sync_picture_period(self.fps);
             }
         }
 
@@ -2686,6 +2710,32 @@ mod timing_tests {
             d.is_pending_frame_due(),
             "free-running SCR STC must advance across silent audio-only tail sectors so buffered VBV frames drain"
         );
+    }
+
+    #[test]
+    fn display_period_follows_player_standard_and_survives_reset() {
+        let mut d = Dvc::new();
+        assert_eq!(d.get_fmv_word(FMV_DISPLAY_PERIOD), 1800);
+        d.set_vsync_hz(60.0543);
+        assert_eq!(d.get_fmv_word(FMV_DISPLAY_PERIOD), 1500);
+        d.reset();
+        assert_eq!(d.get_fmv_word(FMV_DISPLAY_PERIOD), 1500);
+        d.set_vsync_hz(50.0801);
+        assert_eq!(d.get_fmv_word(FMV_DISPLAY_PERIOD), 1800);
+    }
+
+    #[test]
+    fn picture_period_follows_stream_rate() {
+        let mut d = Dvc::new();
+        assert_eq!(d.get_fmv_word(FMV_PICTURE_PERIOD), 3600);
+        d.sync_picture_period(29.97);
+        assert_eq!(d.get_fmv_word(FMV_PICTURE_PERIOD), 3003);
+        d.sync_picture_period(23.976);
+        assert_eq!(d.get_fmv_word(FMV_PICTURE_PERIOD), 3754);
+        d.sync_picture_period(12.5);
+        assert_eq!(d.get_fmv_word(FMV_PICTURE_PERIOD), 7200);
+        d.sync_picture_period(0.0);
+        assert_eq!(d.get_fmv_word(FMV_PICTURE_PERIOD), 7200);
     }
 
     #[test]
