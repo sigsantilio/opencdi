@@ -248,7 +248,6 @@ impl CdiBus {
     fn mono1_peek(&self, addr: u32) -> Option<u8> {
         match addr {
             0x300000..=0x303BFF => Some(self.cdic.ram[(addr - 0x300000) as usize]),
-            0x500000..=0x57FFFF => Some(self.sys_ram[(addr - 0x500000) as usize]),
             0xD00000..=0xDFFFFF if self.dvc.is_fitted() => Some(self.dvc.read_ram1((addr - 0xD00000) as usize)),
             0xE40000..=0xE7FFFF => self.dvc.rom.as_ref().map(|r| r[(addr - 0xE40000) as usize % r.len()]),
             0xE80000..=0xEFFFFF if self.dvc.is_fitted() && self.dvc.ram2_enabled => {
@@ -1222,7 +1221,7 @@ impl CdiBus {
         if (address & 0xFFFF_0000) == 0x8000_0000 {
             return false;
         }
-        !matches!(address & 0x00FF_FFFF, 0x000000..=0x07FFFF | 0x200000..=0x27FFFF | 0x300000..=0x303FFF | 0x310000..=0x31FFFF | 0x320000..=0x323FFF | 0x400000..=0x47FFFF | 0x4FFFE0..=0x4FFFFF | 0x500000..=0x57FFFF)
+        !matches!(address & 0x00FF_FFFF, 0x000000..=0x07FFFF | 0x200000..=0x27FFFF | 0x300000..=0x303FFF | 0x310000..=0x31FFFF | 0x320000..=0x323FFF | 0x400000..=0x47FFFF | 0x4FFFE0..=0x4FFFFF)
     }
 
     // A bus error for an unmapped CPU access (Mono-I always, Mono-IV unless switched off); counted and logged like other unmapped accesses.
@@ -1585,12 +1584,11 @@ mod tests {
         let mut bus = CdiBus::new();
         bus.mcd212.plane_a[0x5172..0x5176].copy_from_slice(&[0x00, 0x00, 0x00, 0x02]);
         bus.rom[0x5E48..0x5E4C].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
-        bus.sys_ram[0x10..0x12].copy_from_slice(&[0xAB, 0xCD]);
         bus.current_line_cycle = 100;
 
         assert_eq!(bus.peek_long(0x5172), Some(2));
         assert_eq!(bus.peek_long(0x405E48), Some(0x1234_5678));
-        assert_eq!(bus.peek_word(0x500010), Some(0xABCD));
+        assert_eq!(bus.peek_word(0x500010), None);
         assert_eq!(bus.peek_byte(0x303C00), None);
         assert_eq!(bus.peek_byte(0xE40000), None);
         assert_eq!(bus.peek_byte(0x8000_2011), None);
@@ -1624,10 +1622,22 @@ mod tests {
         assert!(bus.try_read_word(0x600000).is_err() && bus.try_read_word(0x800000).is_err());
         assert!(bus.try_read_word(0xD00000).is_err() && bus.try_write_byte(0xE00001, 0).is_err());
         assert_eq!(bus.counters.bus_errors, 4);
-        assert!(bus.try_read_word(0x500000).is_ok() && bus.try_read_long(0x400000).is_ok() && bus.try_read_byte(0x8000_2011).is_ok());
+        assert!(bus.try_read_long(0x400000).is_ok() && bus.try_read_byte(0x8000_2011).is_ok());
         assert_eq!(bus.counters.bus_errors, 4);
         bus.dvc.load_rom_bytes(&[0x4A, 0xFC, 0, 0]);
         assert!(bus.try_read_word(0xE40000).is_ok());
+    }
+
+    #[test]
+    fn mono1_has_no_memory_at_0x500000() {
+        let mut bus = CdiBus::new();
+        for a in [0x500000, 0x57FFFE] {
+            assert!(bus.try_read_byte(a).is_err() && bus.try_read_word(a).is_err() && bus.try_read_long(a - 2).is_err());
+            assert!(bus.try_write_byte(a, 1).is_err() && bus.try_write_word(a, 1).is_err());
+        }
+        assert_eq!(bus.counters.bus_errors, 10);
+        assert_eq!((bus.peek_byte(0x500000), bus.peek_word(0x57FFFE), bus.peek_long(0x500000)), (None, None, None));
+        assert!(bus.try_read_word(0x4FFFFE).is_ok() && bus.try_read_word(0x580000).is_err());
     }
 
     #[test]
