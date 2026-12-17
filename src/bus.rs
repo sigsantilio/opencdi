@@ -457,7 +457,7 @@ impl CdiBus {
         let mcd_int = self.mcd212.int_line();
         self.scc_timer.int1_w(mcd_int);
         if line == 0 && self.dvc.is_fitted() {
-            self.dvc.vsync_hz = crate::audio::frame_rate(self.mcd212.video_mode);
+            self.dvc.set_vsync_hz(crate::audio::frame_rate(self.mcd212.video_mode));
             self.dvc.audio_buffered_hint = self.cdic.audio.mpeg.len();
             self.dvc.on_vsync();
         }
