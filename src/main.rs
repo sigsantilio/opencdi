@@ -2047,7 +2047,6 @@ impl App {
                     save_bool_preference("auto_boot_disc", self.auto_boot_disc);
                     #[cfg(target_os = "windows")]
                     gui::update_auto_boot_menu(self.auto_boot_disc);
-            gui::update_auto_update_menu(self.auto_update);
                     info!("Auto-boot Disc from BIOS: {}", if self.auto_boot_disc { "ENABLED" } else { "DISABLED" });
                 }
                 GuiAction::TakeScreenshot => {
