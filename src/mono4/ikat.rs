@@ -34,6 +34,7 @@ pub struct Ikat {
     pub keyboard_enabled: bool, // port C 80: key events on port C (not modelled yet)
     pub pal: bool, // video standard reported by the identification reply; set by the bus before each write
     pub disc_present: bool,
+    pub door_open: bool, // set by port D A6, cleared by A7; not saved
     pub drive_busy: bool, // drive seeking or reading; set by the bus before each write
     pub drive_event: Option<DriveEvent>,
     pub reset_request: bool,
@@ -53,6 +54,7 @@ impl Default for Ikat {
             keyboard_enabled: false,
             pal: true,
             disc_present: false,
+            door_open: false,
             drive_busy: false,
             drive_event: None,
             reset_request: false,
@@ -89,6 +91,10 @@ impl Ikat {
 
     /// Drive status reply: 0 without a disc, else 0x210, or 0x20E right after a TOC request.
     pub fn drive_report(&mut self) {
+        // Door open: status word 0x0200 (nonzero high byte, no drive state).
+        if self.door_open {
+            return self.respond(3, &[0xB0, 0x00, 0x02, 0x00]);
+        }
         // After a table of contents request the reply carries the transition-end code 0x0E.
         let st: [u8; 2] = match self.disc_present {
             false => [0x00, 0x00],
@@ -351,8 +357,18 @@ impl Ikat {
                 self.toc_reply = true;
                 self.drive_event = Some(DriveEvent::Toc);
             }
+            // Eject opens the door and stops the drive; close shuts it. Both answer with a status at once.
+            0xA6 => {
+                self.door_open = true;
+                self.drive_event = Some(DriveEvent::Stop);
+                self.drive_report();
+            }
+            0xA7 => {
+                self.door_open = false;
+                self.drive_report();
+            }
             // Accepted without reply or effect; logged once so a run shows they arrived.
-            0xA2 | 0xA6 | 0xA7 | 0xC0 | 0xC1 | 0xC4 | 0xC5 => {
+            0xA2 | 0xC0 | 0xC1 | 0xC4 | 0xC5 => {
                 if self.loud.first(0x3_0000 | cmd[0] as u32) {
                     eprintln!("IKAT port D command {} accepted, no effect modelled pc~{:06X}", hex(cmd), pc);
                 }
@@ -367,11 +383,24 @@ impl Ikat {
 }
 
 opencdi::impl_state!(Port { cmd, reply, len } skip {});
-opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { drive_busy, drive_event, loud, trace, reported });
+opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { door_open, drive_busy, drive_event, loud, trace, reported });
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eject_and_close_report_the_door_status() {
+        let mut k = Ikat::default();
+        let cmd = |k: &mut Ikat, c: u8| (0..4).for_each(|i| k.write(0x07, if i == 0 { c } else { 0 }, 0));
+        let reply = |k: &mut Ikat| (0..4).map(|_| k.read(0x0F, 0)).collect::<Vec<u8>>();
+        cmd(&mut k, 0xA6);
+        assert_eq!(reply(&mut k), [0xB0, 0x00, 0x02, 0x00]);
+        assert_eq!(k.drive_event, Some(DriveEvent::Stop));
+        k.set_disc_present(true);
+        cmd(&mut k, 0xA7);
+        assert_eq!(reply(&mut k), [0xB0, 0x00, 0x02, 0x10]);
+    }
 
     #[test]
     fn identification_reply_and_level2_line() {
