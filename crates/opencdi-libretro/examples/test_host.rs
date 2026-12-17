@@ -13,6 +13,7 @@ const ENV_SET_PIXEL_FORMAT: c_uint = 10;
 const ENV_SET_SUPPORT_NO_GAME: c_uint = 18;
 const ENV_GET_LOG_INTERFACE: c_uint = 27;
 const ENV_GET_VARIABLE: c_uint = 15;
+const ENV_SET_MEMORY_MAPS: c_uint = 36 | 0x10000;
 const ENV_SET_VARIABLES: c_uint = 16;
 const PIXEL_FORMAT_XRGB8888: c_uint = 1;
 const MEMORY_SYSTEM_RAM: c_uint = 2;
@@ -78,6 +79,7 @@ struct HostState {
     pointer: (i16, i16, bool),
     pad: Pad,
     options: Vec<(CString, CString)>,
+    map_counts: Vec<u32>,
     audio_out: Option<Vec<u8>>,
 }
 
@@ -111,6 +113,10 @@ unsafe extern "C" fn env_cb(cmd: c_uint, data: *mut c_void) -> bool {
         }
         ENV_GET_LOG_INTERFACE => false,
         ENV_SET_VARIABLES => true,
+        ENV_SET_MEMORY_MAPS => {
+            h.map_counts.push(unsafe { *(data as *const u32).add(2) });
+            true
+        }
         ENV_GET_VARIABLE => {
             let v = unsafe { &mut *(data as *mut Variable) };
             let key = unsafe { CStr::from_ptr(v.key) };
@@ -184,7 +190,7 @@ unsafe extern "C" fn input_state_cb(port: c_uint, device: c_uint, _index: c_uint
 }
 
 fn usage() -> ! {
-    eprintln!("usage: test_host <core.so> <system_dir> [frames=600] [game_path|none] [--replay <script|@file> | --memory] [--sample <n>] [--roundtrip <frame>] [--option <key>=<value>]... [--audio-out <file.s16>] [--state-out <frame> <file>] [--state-in <file>] [--timing <slow_ms>]");
+    eprintln!("usage: test_host <core.so> <system_dir> [frames=600] [game_path|none] [--replay <script|@file> | --memory] [--sample <n>] [--roundtrip <frame>] [--option <key>=<value>]... [--reset-at <frame> [--reset-option <key>=<value>]...] [--audio-out <file.s16>] [--state-out <frame> <file>] [--state-in <file>] [--timing <slow_ms>]");
     std::process::exit(2);
 }
 
@@ -283,6 +289,8 @@ fn main() {
     let mut sample = 0u64;
     let mut roundtrip: Option<u64> = None;
     let mut options = Vec::new();
+    let mut reset_at: Option<u64> = None;
+    let mut reset_options: Vec<(CString, CString)> = Vec::new();
     let mut audio_out: Option<String> = None;
     let mut state_out: Option<(u64, String)> = None;
     let mut state_in: Option<String> = None;
@@ -308,6 +316,12 @@ fn main() {
                 let (k, v) = a.get(i).and_then(|s| s.split_once('=')).unwrap_or_else(|| usage());
                 options.push((CString::new(k).unwrap(), CString::new(v).unwrap()));
             }
+            "--reset-at" => { i += 1; reset_at = Some(a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())); }
+            "--reset-option" => {
+                i += 1;
+                let (k, v) = a.get(i).and_then(|s| s.split_once('=')).unwrap_or_else(|| usage());
+                reset_options.push((CString::new(k).unwrap(), CString::new(v).unwrap()));
+            }
             "--audio-out" => { i += 1; audio_out = Some(a.get(i).cloned().unwrap_or_else(|| usage())); }
             "--state-out" => {
                 let at = a.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage());
@@ -320,7 +334,7 @@ fn main() {
         }
         i += 1;
     }
-    if (replay.is_some() && memory.is_some()) || (memory.is_some() && game.is_none()) || roundtrip.is_some_and(|n| n >= frames) {
+    if (replay.is_some() && memory.is_some()) || (memory.is_some() && game.is_none()) || roundtrip.is_some_and(|n| n >= frames) || reset_at.is_some_and(|n| n >= frames) {
         usage();
     }
     *HOST.lock().unwrap() = Some(HostState {
@@ -336,6 +350,7 @@ fn main() {
         pointer: (0, 0, false),
         pad: Pad::default(),
         options,
+        map_counts: Vec::new(),
         audio_out: audio_out.as_ref().map(|_| Vec::new()),
     });
 
@@ -361,6 +376,7 @@ fn main() {
         let load_game = sym!("retro_load_game", unsafe extern "C" fn(*const GameInfo) -> bool);
         let unload_game = sym!("retro_unload_game", unsafe extern "C" fn());
         let run = sym!("retro_run", unsafe extern "C" fn());
+        let reset = sym!("retro_reset", unsafe extern "C" fn());
         let mem_size = sym!("retro_get_memory_size", unsafe extern "C" fn(c_uint) -> usize);
         let region = sym!("retro_get_region", unsafe extern "C" fn() -> c_uint);
         let mem_data = sym!("retro_get_memory_data", unsafe extern "C" fn(c_uint) -> *mut c_void);
@@ -426,6 +442,20 @@ fn main() {
                 let ram = std::slice::from_raw_parts(mem_data(MEMORY_SYSTEM_RAM) as *const u8, mem_size(MEMORY_SYSTEM_RAM));
                 let pointer = mm.at(frame, ram);
                 with_host(|h| h.pointer = pointer);
+            }
+            if reset_at == Some(frame) {
+                let before = with_host(|h| h.map_counts.last().copied());
+                with_host(|h| {
+                    for (k, v) in &reset_options {
+                        match h.options.iter_mut().find(|(ek, _)| ek == k) {
+                            Some(e) => e.1 = v.clone(),
+                            None => h.options.push((k.clone(), v.clone())),
+                        }
+                    }
+                });
+                reset();
+                let after = with_host(|h| h.map_counts.last().copied());
+                println!("RESET at={} maps_before={:?} maps_after={:?}", frame, before, after);
             }
             let t = std::time::Instant::now();
             run();
