@@ -58,6 +58,7 @@ const OPT_ANALOG_SPEED_X: &CStr = c"opencdi_analog_speed_x";
 const OPT_ANALOG_SPEED_Y: &CStr = c"opencdi_analog_speed_y";
 const OPT_CURSOR_BOOST: &CStr = c"opencdi_cursor_boost";
 const OPT_AUTOPLAY: &CStr = c"opencdi_autoplay";
+const OPT_CLOCK: &CStr = c"opencdi_clock";
 const NO_VALUE: retro_core_option_value = retro_core_option_value { value: std::ptr::null(), label: std::ptr::null() };
 
 const DPAD_SPEED_VALUES: [(&CStr, &CStr); 12] = [
@@ -105,7 +106,7 @@ const fn option_values(list: &[(&CStr, &CStr)]) -> [retro_core_option_value; RET
 }
 
 // Core options v1, terminated by an empty entry; frontends without v1 get VARIABLES below.
-static OPTIONS: Table<[retro_core_option_definition; 14]> = Table([
+static OPTIONS: Table<[retro_core_option_definition; 15]> = Table([
     retro_core_option_definition {
         key: OPT_DVC.as_ptr(),
         desc: c"DVC cartridge (restart)".as_ptr(),
@@ -197,9 +198,16 @@ static OPTIONS: Table<[retro_core_option_definition; 14]> = Table([
         values: option_values(&[(c"on", c"on"), (c"off", c"off")]),
         default_value: c"on".as_ptr(),
     },
+    retro_core_option_definition {
+        key: OPT_CLOCK.as_ptr(),
+        desc: c"Player clock (restart)".as_ptr(),
+        info: c"host sets the player's real-time clock from the computer's local time at start; fixed keeps the built-in power-on time so every run is identical (for tests and replays). Takes effect when content is loaded.".as_ptr(),
+        values: option_values(&[(c"host", c"host (local time)"), (c"fixed", c"fixed")]),
+        default_value: c"host".as_ptr(),
+    },
     retro_core_option_definition { key: std::ptr::null(), desc: std::ptr::null(), info: std::ptr::null(), values: [NO_VALUE; RETRO_NUM_CORE_OPTION_VALUES_MAX], default_value: std::ptr::null() },
 ]);
-static VARIABLES: Table<[retro_variable; 14]> = Table([
+static VARIABLES: Table<[retro_variable; 15]> = Table([
     retro_variable { key: OPT_DVC.as_ptr(), value: c"DVC cartridge (restart); auto|off".as_ptr() },
     retro_variable { key: OPT_MONO4.as_ptr(), value: c"CD-i 490 BIOS, experimental (restart); off|on".as_ptr() },
     retro_variable { key: OPT_REGION.as_ptr(), value: c"Console region / video standard (restart); auto|pal|ntsc".as_ptr() },
@@ -213,6 +221,7 @@ static VARIABLES: Table<[retro_variable; 14]> = Table([
     retro_variable { key: OPT_ANALOG_SPEED_Y.as_ptr(), value: c"Cursor analog stick speed (vertical); 6|1|2|3|4|5|7|8|9|10|11|12|13|14|15|16".as_ptr() },
     retro_variable { key: OPT_CURSOR_BOOST.as_ptr(), value: c"Cursor speed boost (hold R); 2.0|1.0|1.5|2.5|3.0".as_ptr() },
     retro_variable { key: OPT_AUTOPLAY.as_ptr(), value: c"Start the disc automatically (restart); on|off".as_ptr() },
+    retro_variable { key: OPT_CLOCK.as_ptr(), value: c"Player clock (restart); host|fixed".as_ptr() },
     retro_variable { key: std::ptr::null(), value: std::ptr::null() },
 ]);
 
@@ -915,7 +924,9 @@ pub extern "C" fn retro_run() {
         // Seed host local time once on frame 0 (after frontend SAVE_RAM overlay, before frame 0 executes).
         // Savestate capture/restore runs at frame >= 1 so determinism and --roundtrip stay intact.
         if !*rtc_seeded {
-            m.bus.seed_rtc_from_host();
+            if option_value(OPT_CLOCK).as_deref() != Some("fixed") {
+                m.bus.seed_rtc_from_host();
+            }
             *rtc_seeded = true;
         }
         if autoplay.step(m) {
