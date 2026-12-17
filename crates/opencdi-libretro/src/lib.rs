@@ -773,14 +773,20 @@ pub extern "C" fn retro_set_controller_port_device(port: c_uint, device: c_uint)
 pub extern "C" fn retro_reset() {
     let descriptors = guard("retro_reset", None, true, || {
         let mut core = lock(&CORE);
-        let Some(spec) = core.spec.clone() else { return None };
-        match boot(&spec) {
-            Ok(mut m) => {
+        let Some(old_spec) = core.spec.clone() else { return None };
+        let Some(dir) = system_directory() else { return None };
+        let bios = bios_for_reset(&dir, &old_spec.bios);
+        match resolve_spec(&dir, bios, old_spec.disc) {
+            Ok((spec, mut m, mono4)) => {
                 if let Some(old) = core.machine.as_mut() {
                     preserve_ram_buffers_on_reset(&mut m, old);
                 }
                 let descs = build_memory_descriptors(&mut m);
                 core.machine = Some(m);
+                core.spec = Some(spec);
+                core.autoplay.enabled = option_value(OPT_AUTOPLAY).as_deref() != Some("off");
+                core.shared_nvram_mode = option_value(OPT_NVRAM_MODE).as_deref() == Some("shared");
+                core.shared_nvram_path = Some(resolve_shared_nvram_paths(&dir, mono4).0);
                 core.input.reset();
                 core.autoplay.reset();
                 core.deinterlacer.reset();
@@ -1037,6 +1043,46 @@ pub extern "C" fn retro_cheat_set(_index: c_uint, _enabled: bool, _code: *const 
     guard("retro_cheat_set", (), true, || {})
 }
 
+fn bios_is_mono4(bios: &Path) -> bool {
+    Machine::read_bios(bios).is_ok_and(|(_, img)| img.report.board == Some(bios::Board::Mono4))
+}
+
+// Resolves the load-time options (DVC cartridge, region) into a spec and boots it; used by load and reset.
+fn resolve_spec(dir: &Path, bios: PathBuf, disc: Option<PathBuf>) -> Result<(LoadSpec, Machine, bool), String> {
+    let mono4 = bios_is_mono4(&bios);
+    let dvc = if option_value(OPT_DVC).as_deref() == Some("off") {
+        log(RETRO_LOG_INFO, "DVC cartridge off (core option)");
+        None
+    } else if mono4 {
+        find_impeg(dir)
+    } else {
+        find_dvc(dir)
+    };
+    let region_opt = option_value(OPT_REGION);
+    let initial_mode = resolve_video_mode(region_opt.as_deref(), None, &Machine::new());
+    let mut spec = LoadSpec { bios, dvc, disc, mode: initial_mode };
+    let mut m = boot(&spec)?;
+    let target_mode = resolve_video_mode(region_opt.as_deref(), spec.disc.as_deref(), &m);
+    if target_mode != spec.mode {
+        spec.mode = target_mode;
+        m = boot(&spec)?;
+    }
+    Ok((spec, m, mono4))
+}
+
+// Picks the BIOS for a reset: a changed board option keeps the loaded image, as the frontend's RAM views are sized for it.
+fn bios_for_reset(dir: &Path, current: &Path) -> PathBuf {
+    let allow_mono4 = option_value(OPT_MONO4).as_deref() == Some("on");
+    match find_bios(dir, allow_mono4) {
+        Ok(p) if bios_is_mono4(&p) == bios_is_mono4(current) => p,
+        Ok(_) => {
+            log(RETRO_LOG_WARN, "board option changed; reload the content to switch boards, keeping the current BIOS");
+            current.to_path_buf()
+        }
+        Err(_) => current.to_path_buf(),
+    }
+}
+
 fn load(game: *const retro_game_info) -> Result<(), String> {
     let initial = disc_control::take_initial();
     unload();
@@ -1071,24 +1117,7 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     }
     // SAFETY: SET_INPUT_DESCRIPTORS reads a NULL-terminated static descriptor array.
     unsafe { env_call(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, input::DESCRIPTORS.0.as_ptr() as *mut c_void) };
-    let mono4 = Machine::read_bios(&bios).is_ok_and(|(_, img)| img.report.board == Some(bios::Board::Mono4));
-    let dvc = if option_value(OPT_DVC).as_deref() == Some("off") {
-        log(RETRO_LOG_INFO, "DVC cartridge off (core option)");
-        None
-    } else if mono4 {
-        find_impeg(&dir)
-    } else {
-        find_dvc(&dir)
-    };
-    let region_opt = option_value(OPT_REGION);
-    let initial_mode = resolve_video_mode(region_opt.as_deref(), None, &Machine::new());
-    let mut spec = LoadSpec { bios, dvc, disc, mode: initial_mode };
-    let mut m = boot(&spec)?;
-    let target_mode = resolve_video_mode(region_opt.as_deref(), spec.disc.as_deref(), &m);
-    if target_mode != spec.mode {
-        spec.mode = target_mode;
-        m = boot(&spec)?;
-    }
+    let (spec, mut m, mono4) = resolve_spec(&dir, bios, disc)?;
     let shared_nvram_mode = option_value(OPT_NVRAM_MODE).as_deref() == Some("shared");
     let (shared_primary, shared_fallback) = resolve_shared_nvram_paths(&dir, mono4);
     load_shared_nvram_into_machine(&mut m, &shared_primary, &shared_fallback);
