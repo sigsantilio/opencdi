@@ -298,12 +298,13 @@ impl CpuCore {
     /// Execute LINK instruction.
     ///
     /// `LINK An,#disp16`
-    /// The 68040 performs LINK's A7 predecrement before reading the source
-    /// register; the 68000-030 and the 68060 read the source first.
+    /// The 68040 and the SCC68070 perform LINK's A7 predecrement before reading
+    /// the source register; the 68000-030 and the 68060 read the source first.
     fn link_predecrements_first(&self) -> bool {
         matches!(
             self.cpu_type,
-            crate::core::types::CpuType::M68EC040
+            crate::core::types::CpuType::SCC68070
+                | crate::core::types::CpuType::M68EC040
                 | crate::core::types::CpuType::M68LC040
                 | crate::core::types::CpuType::M68040
         )
@@ -316,7 +317,7 @@ impl CpuCore {
         // prefetch) BEFORE the An push.
         let disp = self.read_imm_16(bus) as i16 as i32;
 
-        // Push An. The 68040 (alone) decrements A7 before reading the
+        // Push An. The 68040 and SCC68070 decrement A7 before reading the
         // source register, so LINK A7 pushes the decremented value there;
         // every other generation pushes the original.
         let an = if self.link_predecrements_first() && reg == 7 {
