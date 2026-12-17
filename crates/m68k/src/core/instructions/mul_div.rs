@@ -242,6 +242,7 @@ impl CpuCore {
         // Check for overflow (quotient must fit in 16 bits)
         if quotient >= 0x10000 {
             self.v_flag = 0x80;
+            self.c_flag = 0; // C is always cleared
             if self.sst_m68000_compat {
                 // SingleStepTests/MAME fixtures expect deterministic N/Z on overflow.
                 self.n_flag = 0x80;
@@ -336,6 +337,7 @@ impl CpuCore {
         // Check for overflow (quotient must fit in signed 16 bits: -32768 to 32767)
         if !(-32768..=32767).contains(&quotient) {
             self.v_flag = 0x80;
+            self.c_flag = 0; // C is always cleared
             if self.sst_m68000_compat {
                 // SingleStepTests/MAME fixtures expect deterministic N/Z on overflow.
                 self.n_flag = 0x80;
