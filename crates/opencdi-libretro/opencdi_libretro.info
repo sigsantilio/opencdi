@@ -5,7 +5,7 @@ supported_extensions = "cue|chd|bin|iso|m3u"
 corename = "OpenCDI"
 license = "MIT"
 permissions = ""
-display_version = "0.4.5"
+display_version = "0.4.6"
 categories = "Emulator"
 
 # Hardware Information
