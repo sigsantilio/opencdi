@@ -10,12 +10,14 @@ pub struct Machine {
     pub bus: CdiBus,
     pub cpu: CpuCore,
     pub instructions: u64,
+    /// Cycles the CPU ran past the end of the last scanline; the next line starts with them used up.
+    pub cycle_debt: i32,
     pub os9_trace: Option<Box<Os9Trace>>,
 }
 
 impl Machine {
     pub fn new() -> Self {
-        Self { bus: CdiBus::new(), cpu: CpuCore::new(), instructions: 0, os9_trace: Os9Trace::from_env() }
+        Self { bus: CdiBus::new(), cpu: CpuCore::new(), instructions: 0, cycle_debt: 0, os9_trace: Os9Trace::from_env() }
     }
 
     /// Reads and checks a system ROM file or zip; the name is the zip entry used, if any.
@@ -131,7 +133,6 @@ impl Machine {
         bus.slave.video_mode = bus.mcd212.video_mode;
         let total_lines = bus.mcd212.video_mode.total_scanlines();
         let cyc_per_line = bus.mcd212.video_mode.cycles_per_scanline();
-        let mut cycle_debt: i32 = 0;
         for line in 0..total_lines {
             if let Some(t) = trace.as_deref_mut() {
                 t.set_line(line);
@@ -144,7 +145,7 @@ impl Machine {
             }
             cpu.set_irq(highest_ipl(bus));
 
-            let mut line_cycles = cycle_debt;
+            let mut line_cycles = self.cycle_debt;
             while line_cycles < cyc_per_line as i32 {
                 let remaining = (cyc_per_line as i32 - line_cycles).max(1);
                 let budget = remaining.min(32);
@@ -200,7 +201,8 @@ impl Machine {
                 cpu.set_irq(highest_ipl(bus));
             }
 
-            cycle_debt = (line_cycles - cyc_per_line as i32).clamp(0, 100);
+            // The timer has counted every one of these cycles, so all of them carry over, into the next field too.
+            self.cycle_debt = (line_cycles - cyc_per_line as i32).max(0);
 
             bus.render_scanline(line);
             if bus.mcd212.vblank_irq {
@@ -292,7 +294,7 @@ impl Machine {
     }
 }
 
-crate::impl_state!(Machine { cpu, bus, instructions } skip { os9_trace });
+crate::impl_state!(Machine { cpu, bus, instructions, cycle_debt } skip { os9_trace });
 
 impl Default for Machine {
     fn default() -> Self {
@@ -309,6 +311,28 @@ pub fn highest_ipl(bus: &mut CdiBus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Long instructions run far past the end of a line; the timer must still count exactly the cycles of the fields shown.
+    #[test]
+    fn timer_keeps_pace_with_the_display_under_long_instructions() {
+        use m68k::AddressBus;
+        let mut m = Machine::new();
+        // movem.l (a7),d0-d7/a0-a6 ; bra.s to itself
+        for (i, w) in [0x4CD7u16, 0x7FFF, 0x60FA].into_iter().enumerate() {
+            m.bus.write_word(0x1000 + 2 * i as u32, w);
+        }
+        m.cpu.pc = 0x1000;
+        m.cpu.dar[15] = 0x2000;
+        let mode = m.bus.mcd212.video_mode;
+        let field = mode.total_scanlines() as i64 * mode.cycles_per_scanline() as i64;
+        let start = m.bus.scc_timer.timer0;
+        for _ in 0..10 {
+            m.run_frame();
+        }
+        assert!(m.instructions > 10_000 && m.cpu.pc < 0x1006);
+        let counted = m.bus.scc_timer.timer0.wrapping_sub(start) as i64 * 96 + m.bus.scc_timer.cycle_accum as i64;
+        assert_eq!(counted, 10 * field + m.cycle_debt as i64);
+    }
 
     #[test]
     fn cartridge_check_depends_on_the_board() {
