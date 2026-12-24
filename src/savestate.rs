@@ -4,7 +4,7 @@ use std::fmt;
 
 pub const MAGIC: [u8; 8] = *b"OPENCDI\x1a";
 // Bump whenever a saved field is added, removed, reordered or changes type.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 pub const HEADER_LEN: usize = 64;
 const CPU_BLOB_MAX: u64 = 1 << 20;
 
@@ -15,12 +15,17 @@ pub enum StateError {
     Version(u32),
     Checksum,
     BiosMismatch,
+    #[cfg(feature = "sysrom")]
+    SavedWithBuiltin,
+    #[cfg(feature = "sysrom")]
+    SavedWithRom,
     DiscMismatch,
     DvcMismatch,
     Truncated,
     Invalid(&'static str),
     Trailing(usize),
     Cpu(String),
+    Sysrom(String),
 }
 
 impl fmt::Display for StateError {
@@ -31,12 +36,17 @@ impl fmt::Display for StateError {
             StateError::Version(v) => write!(f, "state version {} not supported (this build reads {})", v, VERSION),
             StateError::Checksum => write!(f, "state checksum mismatch (corrupt or truncated)"),
             StateError::BiosMismatch => write!(f, "state was saved with a different BIOS"),
+            #[cfg(feature = "sysrom")]
+            StateError::SavedWithBuiltin => write!(f, "state was saved with the built-in system software; this game now runs on a ROM image (set the system software option to built-in to load it)"),
+            #[cfg(feature = "sysrom")]
+            StateError::SavedWithRom => write!(f, "state was saved with a ROM image; this game now runs on the built-in system software (set the system software option to the ROM image to load it)"),
             StateError::DiscMismatch => write!(f, "state was saved with a different disc"),
             StateError::DvcMismatch => write!(f, "state was saved with a different DVC cartridge setup"),
             StateError::Truncated => write!(f, "state payload ends early"),
             StateError::Invalid(what) => write!(f, "invalid value in state: {}", what),
             StateError::Trailing(n) => write!(f, "{} unread bytes after the state payload", n),
             StateError::Cpu(e) => write!(f, "CPU state: {}", e),
+            StateError::Sysrom(e) => write!(f, "system software state: {}", e),
         }
     }
 }
@@ -474,5 +484,39 @@ mod tests {
         n.bus.rom[0] = 1;
         assert_eq!(n.load_state(&a), Err(StateError::BiosMismatch));
         assert_eq!(n.bus.sys_ram[5], 0xAB);
+    }
+
+    #[cfg(feature = "sysrom")]
+    #[test]
+    fn a_state_of_the_other_system_software_is_refused_with_its_name() {
+        let mut builtin = crate::machine::Machine::new();
+        builtin.load_sysrom(crate::bus::BoardKind::Mono1).unwrap();
+        let mut rom = crate::machine::Machine::new();
+        rom.bus.rom.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8) | 1);
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        builtin.save_state(b"", &mut a);
+        rom.save_state(b"", &mut b);
+        assert_eq!(rom.load_state(&a), Err(StateError::SavedWithBuiltin));
+        assert_eq!(builtin.load_state(&b), Err(StateError::SavedWithRom));
+        assert!(StateError::SavedWithBuiltin.to_string().contains("built-in system software"));
+    }
+
+    #[cfg(feature = "sysrom")]
+    #[test]
+    fn built_in_system_software_state_travels_with_the_machine() {
+        let mut m = crate::machine::Machine::new();
+        m.load_sysrom(crate::bus::BoardKind::Mono1).unwrap();
+        m.sys_frames = 77;
+        let mut a = Vec::new();
+        m.save_state(&[], &mut a);
+        let mut n = crate::machine::Machine::new();
+        n.load_sysrom(crate::bus::BoardKind::Mono1).unwrap();
+        assert!(n.load_state(&a).is_ok());
+        assert_eq!(n.sys_frames, 77);
+        let mut b = Vec::new();
+        n.save_state(&[], &mut b);
+        assert_eq!(a, b);
+        let mut plain = crate::machine::Machine::new();
+        assert!(plain.load_state(&a).is_err());
     }
 }

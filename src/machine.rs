@@ -2,6 +2,8 @@ use crate::bios::{self, BiosImage};
 use crate::bus::{BoardKind, CdiBus};
 use crate::mcd212::VideoMode;
 use crate::os9_trace::Os9Trace;
+#[cfg(feature = "sysrom")]
+use crate::sysrom_host::{SysHost, Sysrom, SystemSoftware};
 use crate::savestate::{self, Identity, Reader, State, StateError};
 use m68k::{CpuCore, CpuType};
 use std::path::Path;
@@ -13,11 +15,29 @@ pub struct Machine {
     /// Cycles the CPU ran past the end of the last scanline; the next line starts with them used up.
     pub cycle_debt: i32,
     pub os9_trace: Option<Box<Os9Trace>>,
+    #[cfg(feature = "sysrom")]
+    pub sysrom: Option<Box<dyn SystemSoftware + Send>>,
+    #[cfg(feature = "sysrom")]
+    pub sys_frames: u64,
+    #[cfg(feature = "sysrom")]
+    pub sys_start_field: u64,
 }
 
 impl Machine {
     pub fn new() -> Self {
-        Self { bus: CdiBus::new(), cpu: CpuCore::new(), instructions: 0, cycle_debt: 0, os9_trace: Os9Trace::from_env() }
+        Self {
+            bus: CdiBus::new(),
+            cpu: CpuCore::new(),
+            instructions: 0,
+            cycle_debt: 0,
+            os9_trace: Os9Trace::from_env(),
+            #[cfg(feature = "sysrom")]
+            sysrom: None,
+            #[cfg(feature = "sysrom")]
+            sys_frames: 0,
+            #[cfg(feature = "sysrom")]
+            sys_start_field: 0,
+        }
     }
 
     /// Reads and checks a system ROM file or zip; the name is the zip entry used, if any.
@@ -52,6 +72,19 @@ impl Machine {
         rom[..len].copy_from_slice(&img.data[..len]);
         // Reset vectors (SSP at 0, PC at 4) are read from plane A RAM, as in CdiBus::load_rom.
         self.bus.mcd212.plane_a[0..8].copy_from_slice(&rom[0..8]);
+    }
+
+    /// Replaces the system ROM by the built-in stub image and system software (no ROM file needed) on the given board.
+    #[cfg(feature = "sysrom")]
+    pub fn load_sysrom(&mut self, board: BoardKind) -> Result<(), String> {
+        let sw = Sysrom::new();
+        self.bus.set_board(board);
+        let image = sw.image();
+        let len = image.len().min(self.bus.rom.len());
+        self.bus.rom[..len].copy_from_slice(&image[..len]);
+        self.bus.mcd212.plane_a[0..8].copy_from_slice(&image[0..8]);
+        self.sysrom = Some(Box::new(sw));
+        Ok(())
     }
 
     pub fn load_dvc_rom<P: AsRef<Path>>(&mut self, path: P) -> std::io::Result<()> {
@@ -127,23 +160,50 @@ impl Machine {
         let bus = &mut self.bus;
         let cpu = &mut self.cpu;
         let mut trace = self.os9_trace.as_deref_mut();
+        #[cfg(feature = "sysrom")]
+        let mut sys = self.sysrom.as_deref_mut();
+        #[cfg(feature = "sysrom")]
+        let frame_idx = self.sys_frames;
         if let Some(t) = trace.as_deref_mut() {
             t.next_frame(bus);
         }
         bus.slave.video_mode = bus.mcd212.video_mode;
         let total_lines = bus.mcd212.video_mode.total_scanlines();
         let cyc_per_line = bus.mcd212.video_mode.cycles_per_scanline();
+        #[cfg(feature = "sysrom")]
+        let sys_base = frame_idx * total_lines as u64 * cyc_per_line as u64;
+        #[cfg(feature = "sysrom")]
+        if let Some(k) = sys.as_deref_mut() {
+            if frame_idx == 0 && self.sys_start_field > 0 {
+                k.set_start_after(((self.sys_start_field - 1) * total_lines as u64 + 270) * cyc_per_line as u64);
+            }
+        }
         for line in 0..total_lines {
             if let Some(t) = trace.as_deref_mut() {
                 t.set_line(line);
             }
             bus.tick_scanline(line);
 
-            if bus.mcd212.vblank_irq {
-                bus.scc_timer.raise_int1();
-                bus.mcd212.vblank_irq = false;
+            #[cfg(feature = "sysrom")]
+            let sys_active = if let Some(k) = sys.as_deref_mut() {
+                let cycles = sys_base + line as u64 * cyc_per_line as u64;
+                let mut h = SysHost { bus, cpu, cycles, field: frame_idx, line: line as u32 };
+                k.on_scanline(&mut h);
+                bus.consume_wait_cycles();
+                cpu.set_irq(0);
+                true
+            } else {
+                false
+            };
+            #[cfg(not(feature = "sysrom"))]
+            let sys_active = false;
+            if !sys_active {
+                if bus.mcd212.vblank_irq {
+                    bus.scc_timer.raise_int1();
+                    bus.mcd212.vblank_irq = false;
+                }
+                cpu.set_irq(highest_ipl(bus));
             }
-            cpu.set_irq(highest_ipl(bus));
 
             let mut line_cycles = self.cycle_debt;
             while line_cycles < cyc_per_line as i32 {
@@ -152,6 +212,15 @@ impl Machine {
 
                 bus.current_pc = cpu.pc;
                 bus.current_line_cycle = line_cycles.max(0) as u32;
+
+                #[cfg(feature = "sysrom")]
+                if sys.is_some() {
+                    if let Some(t) = trace.as_deref_mut() {
+                        if t.has_pending() {
+                            t.check_return(cpu);
+                        }
+                    }
+                }
 
                 let batch = match trace.as_deref_mut() {
                     Some(t) if t.has_pending() => cpu.run_for_cycles_with_hook(bus, budget, |c, _, _| {
@@ -165,10 +234,29 @@ impl Machine {
 
                 match batch.exit {
                     m68k::CycleBatchExit::TrapInstruction { trap_num } => {
-                        if let Some(t) = trace.as_deref_mut() {
-                            t.on_trap(cpu, bus, trap_num);
+                        #[cfg(feature = "sysrom")]
+                        let sys_handled = if let Some(k) = sys.as_deref_mut() {
+                            if k.trap_is_title_call(cpu.pc, trap_num) {
+                                if let Some(t) = trace.as_deref_mut() {
+                                    t.on_trap(cpu, bus, trap_num);
+                                }
+                            }
+                            let cycles = sys_base + line as u64 * cyc_per_line as u64 + line_cycles.max(0) as u64;
+                            let mut h = SysHost { bus, cpu, cycles, field: frame_idx, line: line as u32 };
+                            k.on_trap(&mut h, trap_num);
+                            bus.consume_wait_cycles();
+                            true
+                        } else {
+                            false
+                        };
+                        #[cfg(not(feature = "sysrom"))]
+                        let sys_handled = false;
+                        if !sys_handled {
+                            if let Some(t) = trace.as_deref_mut() {
+                                t.on_trap(cpu, bus, trap_num);
+                            }
+                            batch_cycles += cpu.take_trap_exception(bus, trap_num);
                         }
-                        batch_cycles += cpu.take_trap_exception(bus, trap_num);
                     }
                     m68k::CycleBatchExit::AlineTrap { .. } => {
                         batch_cycles += cpu.take_aline_exception(bus);
@@ -198,14 +286,23 @@ impl Machine {
                     cpu.reset(bus);
                     bus.counters.halted = false;
                 }
-                cpu.set_irq(highest_ipl(bus));
+                #[cfg(feature = "sysrom")]
+                let irq = if sys.is_some() { 0 } else { highest_ipl(bus) };
+                #[cfg(not(feature = "sysrom"))]
+                let irq = highest_ipl(bus);
+                cpu.set_irq(irq);
             }
 
             // The timer has counted every one of these cycles, so all of them carry over, into the next field too.
             self.cycle_debt = (line_cycles - cyc_per_line as i32).max(0);
 
             bus.render_scanline(line);
-            if bus.mcd212.vblank_irq {
+            // the built-in system software takes the display interrupt itself at the next scanline
+            #[cfg(feature = "sysrom")]
+            let sys_on = sys.is_some();
+            #[cfg(not(feature = "sysrom"))]
+            let sys_on = false;
+            if !sys_on && bus.mcd212.vblank_irq {
                 bus.scc_timer.raise_int1();
                 bus.mcd212.vblank_irq = false;
             }
@@ -221,6 +318,10 @@ impl Machine {
         }
         if bus.taps.pc && bus.counters.frames % 10 == 0 {
             eprintln!("PC F{} {:06X}", bus.current_frame, cpu.pc);
+        }
+        #[cfg(feature = "sysrom")]
+        {
+            self.sys_frames = frame_idx + 1;
         }
     }
 }
@@ -244,6 +345,16 @@ impl Machine {
         }
     }
 
+    // Checksum of the ROM area as the built-in system software fills it (stub image, zero after it).
+    #[cfg(feature = "sysrom")]
+    fn builtin_rom_checksum(&self) -> u64 {
+        let sw = Sysrom::new();
+        let mut rom = vec![0u8; self.bus.rom.len()];
+        let len = sw.image().len().min(rom.len());
+        rom[..len].copy_from_slice(&sw.image()[..len]);
+        savestate::checksum(&rom)
+    }
+
     // Replaces `out` with header, machine payload and the frontend's own bytes (opaque here).
     pub fn save_state(&self, frontend: &[u8], out: &mut Vec<u8>) {
         out.clear();
@@ -264,6 +375,16 @@ impl Machine {
         }
         let id = self.state_identity();
         if h.id.bios != id.bios {
+            // a built-in state carries the checksum of the stub image, so either side of a system switch can name it
+            #[cfg(feature = "sysrom")]
+            {
+                if self.sysrom.is_some() {
+                    return Err(StateError::SavedWithRom);
+                }
+                if h.id.bios == self.builtin_rom_checksum() {
+                    return Err(StateError::SavedWithBuiltin);
+                }
+            }
             return Err(StateError::BiosMismatch);
         }
         if h.id.disc != id.disc {
@@ -294,7 +415,54 @@ impl Machine {
     }
 }
 
-crate::impl_state!(Machine { cpu, bus, instructions, cycle_debt } skip { os9_trace });
+// The built-in system software's state rides along as one blob (absent with a system ROM); a state loads only into a machine running the same kind.
+impl State for Machine {
+    fn save(&self, w: &mut Vec<u8>) {
+        self.cpu.save(w);
+        self.bus.save(w);
+        self.instructions.save(w);
+        self.cycle_debt.save(w);
+        #[cfg(feature = "sysrom")]
+        {
+            self.sysrom.as_ref().map(|k| k.save_state()).save(w);
+            self.sys_frames.save(w);
+            self.sys_start_field.save(w);
+        }
+        #[cfg(not(feature = "sysrom"))]
+        {
+            None::<Vec<u8>>.save(w);
+            0u64.save(w);
+            0u64.save(w);
+        }
+    }
+    fn load(&mut self, r: &mut Reader) -> Result<(), StateError> {
+        self.cpu.load(r)?;
+        self.bus.load(r)?;
+        self.instructions.load(r)?;
+        self.cycle_debt.load(r)?;
+        let mut blob: Option<Vec<u8>> = None;
+        blob.load(r)?;
+        let (mut frames, mut start) = (0u64, 0u64);
+        frames.load(r)?;
+        start.load(r)?;
+        #[cfg(feature = "sysrom")]
+        {
+            match (blob, self.sysrom.as_mut()) {
+                (Some(b), Some(k)) => k.load_state(&b).map_err(StateError::Sysrom)?,
+                (None, None) => {}
+                _ => return Err(StateError::Invalid("sysrom")),
+            }
+            self.sys_frames = frames;
+            self.sys_start_field = start;
+            Ok(())
+        }
+        #[cfg(not(feature = "sysrom"))]
+        {
+            let _ = (frames, start);
+            if blob.is_some() { Err(StateError::Invalid("sysrom")) } else { Ok(()) }
+        }
+    }
+}
 
 impl Default for Machine {
     fn default() -> Self {
