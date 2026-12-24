@@ -1,0 +1,347 @@
+// The C I/O trap library bound with F$TLink: functions run on the host behind user trap 13.
+use crate::err::*;
+use crate::host::*;
+use crate::kernel::{cstr, Kernel, Out};
+
+pub const CIO_TRAP: u8 = 13;
+pub const CIO_VERSION_CLEAR: u16 = 0;
+pub const MATH_TRAP: u8 = 15;
+
+// Static storage of the C I/O library's trap handler.
+const CIO_STATIC: u32 = 0x1600;
+
+impl Kernel {
+    // F$TLink: binds `cio` (trap 13); the version cell is cleared (version handshake).
+    pub fn f_tlink(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs) -> Out {
+        let name = cstr(h, r.a[0], 64);
+        if name == "math" && (r.d[0] & 0xFFFF) == MATH_TRAP as u32 {
+            return self.tlink_builtin(h, r, "math", 0x0B00);
+        }
+        if name != "cio" {
+            return self.tlink_handler(h, ci, r);
+        }
+        if (r.d[0] & 0xFFFF) as u8 != CIO_TRAP {
+            return Out::Err(E_MNF);
+        }
+        let i = match self.dir.find("cio") {
+            Some(i) => i,
+            None => {
+                let m = crate::module::build("cio", 0x0B00, 0x8001, 0, 0, 0, &[0x4E, 0x75]);
+                match self.enter_modules(h, &m) {
+                    Ok(i) => i,
+                    Err(e) => return Out::Err(e),
+                }
+            }
+        };
+        // Binding the library takes 0x1600 bytes of general memory for the process.
+        if let Some((a, s)) = self.mem.alloc_user(0, CIO_STATIC) {
+            self.srq_blocks.push((ci, a, s));
+        }
+        // A program may store 9 as a long at (a3) before the bind and test it after; the handler clears it for values below 10.
+        if r.a[3] != 0 && h.read_u32(r.a[3]) < 10 {
+            h.write_u32(r.a[3], CIO_VERSION_CLEAR as u32);
+        }
+        let e = &self.dir.entries[i];
+        r.a[1] = e.addr + e.hdr.exec;
+        r.a[2] = e.addr;
+        r.a[0] += name.len() as u32;
+        Out::Done
+    }
+
+    // Binds a library the kernel implements itself: a header-only module so a later link finds it.
+    fn tlink_builtin(&mut self, h: &mut dyn Host, r: &mut Regs, name: &str, type_lang: u16) -> Out {
+        let i = match self.dir.find(name) {
+            Some(i) => i,
+            None => {
+                let m = crate::module::build(name, type_lang, 0x8001, 0, 0, 0, &[0x4E, 0x75]);
+                match self.enter_modules(h, &m) {
+                    Ok(i) => i,
+                    Err(e) => return Out::Err(e),
+                }
+            }
+        };
+        let e = &self.dir.entries[i];
+        r.a[1] = e.addr + e.hdr.exec;
+        r.a[2] = e.addr;
+        r.a[0] += name.len() as u32;
+        Out::Done
+    }
+
+    fn cio_alloc(&mut self, h: &mut dyn Host, ci: usize, n: u32) -> u32 {
+        let Some((a, sz)) = self.mem.alloc(0, n.max(1)) else { return 0 };
+        for i in 0..sz {
+            h.write_u8(a + i, 0);
+        }
+        self.srq_blocks.push((ci, a, sz));
+        a
+    }
+
+    fn cio_free(&mut self, a: u32) {
+        if let Some(k) = self.srq_blocks.iter().position(|b| b.1 == a) {
+            let (_, a, sz) = self.srq_blocks.remove(k);
+            self.mem.free(a, sz);
+        }
+    }
+
+    fn stack_arg(h: &mut dyn Host, r: &Regs, n: u32) -> u32 {
+        h.read_u32(r.a[7] + 4 + n * 4)
+    }
+
+    // One library call; the function number is the word after the trap.
+    pub fn cio_call(&mut self, h: &mut dyn Host, ci: usize, func: u16, r: &mut Regs) -> Out {
+        let o = self.cio_inner(h, ci, func, r);
+        // Typical times of library calls made by titles.
+        self.extra_lines += match func {
+            // 8 to 11 lines, 9 and 53 to 59
+            0x0E => 9,
+            0x27 => 9,
+            0x2B => 56,
+            0x1B => 197,
+            0x1C => 269,
+            0x23 => 12,
+            0x24 => 10,
+            // 86 and 88 lines in all
+            0x25 => 45,
+            0x2A => 46,
+            _ => 0,
+        };
+        if self.debug {
+            self.log(&format!("  -> d0={:08X}", r.d[0]));
+        }
+        o
+    }
+
+    fn cio_inner(&mut self, h: &mut dyn Host, ci: usize, func: u16, r: &mut Regs) -> Out {
+        let fail = |r: &mut Regs| r.d[0] = 0xFFFF_FFFF;
+        if self.debug {
+            let arg = if matches!(func, 0x1E | 0x1B | 0x1C | 0x1D) { cstr(h, r.d[0], 64) } else { String::new() };
+            self.log(&format!("f={} cio {func:02X} d0={:08X} d1={:08X} {arg}", h.field() + 1, r.d[0], r.d[1]));
+        }
+        match func {
+            0x1E | 0x1B => {
+                let mut x = *r;
+                x.d[0] = r.d[1] & 0xFF;
+                x.a[0] = r.d[0];
+                let done = matches!(self.io_call(h, ci, 0x84, &mut x), Out::Done);
+                if func == 0x1E {
+                    // Each takes the time of a direct open of the same device
+                    x.ccr = (x.ccr & !1) | !done as u8;
+                    self.extra_lines += self.open_lines(&x) - if h.mono4() { self.open_saving_490(&x) } else { 0 };
+                }
+                match done {
+                    true => {
+                        let path = x.d[0] & 0xFFFF;
+                        if func == 0x1B {
+                            let mut c = x;
+                            c.d[0] = path;
+                            let _ = self.io_call(h, ci, 0x8F, &mut c);
+                            r.d[0] = 0;
+                        } else {
+                            r.d[0] = path;
+                        }
+                    }
+                    false => fail(r),
+                }
+                Out::Done
+            }
+            0x1C | 0x1D => {
+                let mut x = *r;
+                x.d[0] = r.d[1] & 0xFF;
+                x.d[1] = if func == 0x1C { Self::stack_arg(h, r, 0) } else { 0x0B };
+                x.a[0] = r.d[0];
+                match self.io_call(h, ci, 0x83, &mut x) {
+                    Out::Done => r.d[0] = x.d[0] & 0xFFFF,
+                    _ => fail(r),
+                }
+                Out::Done
+            }
+            0x23 | 0x24 | 0x25 | 0x26 => {
+                let count = Self::stack_arg(h, r, 0);
+                let mut x = *r;
+                x.d[0] = r.d[0] & 0xFFFF;
+                x.d[1] = count;
+                x.a[0] = r.d[1];
+                let call = match func {
+                    0x23 => 0x89,
+                    0x24 => 0x8B,
+                    0x25 => 0x8A,
+                    _ => 0x8C,
+                };
+                match self.io_call(h, ci, call, &mut x) {
+                    Out::Done => r.d[0] = x.d[1],
+                    _ => fail(r),
+                }
+                Out::Done
+            }
+            0x27 => {
+                let mode = Self::stack_arg(h, r, 0);
+                let path = r.d[0] & 0xFFFF;
+                let mut pos = r.d[1];
+                if mode != 0 {
+                    let mut g = *r;
+                    g.d[0] = path;
+                    g.d[1] = if mode == 1 { 5 } else { 2 };
+                    if !matches!(self.io_call(h, ci, 0x8D, &mut g), Out::Done) {
+                        fail(r);
+                        return Out::Done;
+                    }
+                    pos = g.d[2].wrapping_add(pos);
+                }
+                let mut x = *r;
+                x.d[0] = path;
+                x.d[1] = pos;
+                match self.io_call(h, ci, 0x88, &mut x) {
+                    Out::Done => r.d[0] = pos,
+                    _ => fail(r),
+                }
+                Out::Done
+            }
+            0x2A => {
+                let mut x = *r;
+                x.d[0] = r.d[0] & 0xFFFF;
+                match self.io_call(h, ci, 0x8F, &mut x) {
+                    Out::Done => r.d[0] = 0,
+                    _ => fail(r),
+                }
+                Out::Done
+            }
+            0x2B => {
+                // The library closes the three standard paths before the program's F$Exit
+                let std: Vec<usize> = self.procs[ci].as_mut().map_or(Vec::new(), |p| p.paths.iter_mut().take(3).filter_map(|x| x.take()).collect());
+                for pi in std {
+                    self.close_path(h, pi);
+                }
+                r.d[0] = 0;
+                Out::Done
+            }
+            // malloc, calloc, realloc, free (functions 3B to 3E); blocks come from the system and go back at the process's exit.
+            0x3B | 0x3C => {
+                let n = if func == 0x3C { r.d[0].saturating_mul(r.d[1]) } else { r.d[0] };
+                r.d[0] = self.cio_alloc(h, ci, n);
+                Out::Done
+            }
+            0x3D => {
+                let old = self.srq_blocks.iter().find(|b| b.0 == ci && b.1 == r.d[0]).copied();
+                let p = self.cio_alloc(h, ci, r.d[1]);
+                if let (Some((_, a, sz)), true) = (old, p != 0) {
+                    for i in 0..sz.min(r.d[1]) {
+                        let v = h.read_u8(a + i);
+                        h.write_u8(p + i, v);
+                    }
+                    self.cio_free(a);
+                }
+                r.d[0] = p;
+                Out::Done
+            }
+            0x3E => {
+                self.cio_free(r.d[0]);
+                r.d[0] = 0;
+                Out::Done
+            }
+            0x0E => {
+                let buf = r.d[0];
+                let n = self.cio_sprintf(h, r);
+                if self.debug {
+                    let t = cstr(h, buf, 80);
+                    self.log(&format!("  sprintf -> {t:?}"));
+                }
+                r.d[0] = n;
+                Out::Done
+            }
+            _ => Out::Err(E_UNKSVC),
+        }
+    }
+
+    // sprintf(buf, fmt, ...): arguments follow on the stack; an int takes a long slot (a word variable pushed as a long prints by its value).
+    pub(crate) fn cio_sprintf(&mut self, h: &mut dyn Host, r: &Regs) -> u32 {
+        let (buf, fmt) = (r.d[0], r.d[1]);
+        let mut sp = r.a[7] + 4;
+        let mut out = Vec::new();
+        let mut i = fmt;
+        loop {
+            let c = h.read_u8(i);
+            i += 1;
+            if c == 0 {
+                break;
+            }
+            if c != b'%' {
+                out.push(c);
+                continue;
+            }
+            let mut left = false;
+            let mut zero = false;
+            let mut width = 0usize;
+            let mut long = false;
+            let mut c = h.read_u8(i);
+            i += 1;
+            while c == b'-' || c == b'0' {
+                if c == b'-' {
+                    left = true;
+                } else {
+                    zero = true;
+                }
+                c = h.read_u8(i);
+                i += 1;
+            }
+            while c.is_ascii_digit() {
+                width = width * 10 + (c - b'0') as usize;
+                c = h.read_u8(i);
+                i += 1;
+            }
+            if c == b'l' {
+                long = true;
+                c = h.read_u8(i);
+                i += 1;
+            }
+            let text: Vec<u8> = match c {
+                b'%' => vec![b'%'],
+                b'd' | b'i' | b'u' | b'x' | b'X' | b'o' => {
+                    let v = h.read_u32(sp);
+                    sp += 4;
+                    let _ = long;
+                    match c {
+                        b'd' | b'i' => (v as i32).to_string().into_bytes(),
+                        b'u' => v.to_string().into_bytes(),
+                        b'x' => format!("{v:x}").into_bytes(),
+                        b'X' => format!("{v:X}").into_bytes(),
+                        _ => format!("{v:o}").into_bytes(),
+                    }
+                }
+                b'c' => {
+                    let v = h.read_u16(sp);
+                    sp += 2;
+                    vec![v as u8]
+                }
+                b's' => {
+                    let p = h.read_u32(sp);
+                    sp += 4;
+                    let mut s = Vec::new();
+                    let mut a = p;
+                    while s.len() < 4096 {
+                        let b = h.read_u8(a);
+                        if b == 0 {
+                            break;
+                        }
+                        s.push(b);
+                        a += 1;
+                    }
+                    s
+                }
+                _ => vec![b'%', c],
+            };
+            let pad = width.saturating_sub(text.len());
+            if left {
+                out.extend_from_slice(&text);
+                out.extend(std::iter::repeat_n(b' ', pad));
+            } else {
+                out.extend(std::iter::repeat_n(if zero { b'0' } else { b' ' }, pad));
+                out.extend_from_slice(&text);
+            }
+        }
+        for (k, b) in out.iter().enumerate() {
+            h.write_u8(buf + k as u32, *b);
+        }
+        h.write_u8(buf + out.len() as u32, 0);
+        out.len() as u32
+    }
+}
