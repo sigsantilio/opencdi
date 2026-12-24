@@ -23,7 +23,7 @@ pub const DVC_NAMES: &[&str] = &["vmpega.rom", "cdimono1.zip", "cdibios.zip"];
 pub const IMPEG_NAMES: &[&str] = &["impega.rom"];
 const MESSAGE_FRAMES: c_uint = 360;
 const AUDIO_RATE: u32 = opencdi::audio::OUT_RATE;
-// Room above the size measured at the first serialize_size call, for buffers that grow later (DVC decoder, FIFOs).
+// Room above the state size of a freshly loaded machine, for buffers that grow while running (DVC decoder, FIFOs).
 const STATE_HEADROOM: usize = 4 << 20;
 const STATE_ALIGN: usize = 64 << 10;
 
@@ -968,17 +968,17 @@ fn save_state(core: &mut Core) -> bool {
     true
 }
 
-// Fixed per loaded game (rewind and runahead need a stable size): first measured size plus headroom.
+// Measured before the first frame, so every instance with the same content and options reports the same size.
+fn set_state_size(core: &mut Core) {
+    if save_state(core) {
+        core.state_size = (core.state_buf.len() + STATE_HEADROOM).div_ceil(STATE_ALIGN) * STATE_ALIGN;
+        log(RETRO_LOG_INFO, &format!("savestate size {} bytes ({} used at load)", core.state_size, core.state_buf.len()));
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_serialize_size() -> usize {
-    guard("retro_serialize_size", 0, true, || {
-        let mut core = lock(&CORE);
-        if core.state_size == 0 && save_state(&mut core) {
-            core.state_size = (core.state_buf.len() + STATE_HEADROOM).div_ceil(STATE_ALIGN) * STATE_ALIGN;
-            log(RETRO_LOG_INFO, &format!("savestate size {} bytes ({} used now)", core.state_size, core.state_buf.len()));
-        }
-        core.state_size
-    })
+    guard("retro_serialize_size", 0, true, || lock(&CORE).state_size)
 }
 
 #[unsafe(no_mangle)]
@@ -1150,7 +1150,7 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     core.is_no_game = is_no_game;
     core.rtc_seeded = false;
     core.frames_out = 0;
-    core.state_size = 0;
+    set_state_size(&mut core);
     let descs = core.machine.as_mut().map(build_memory_descriptors).unwrap_or_default();
     drop(core);
     publish_memory_descriptors(&descs);
@@ -1315,6 +1315,47 @@ mod tests {
         assert_eq!(retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), 0);
         retro_deinit();
         assert!(!POISONED.load(Ordering::SeqCst), "retro_deinit clears the poison");
+    }
+
+    static SYSTEM_DIR: Mutex<Option<CString>> = Mutex::new(None);
+
+    unsafe extern "C" fn system_dir_env(cmd: c_uint, data: *mut c_void) -> bool {
+        match cmd {
+            RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+                let dir = lock(&SYSTEM_DIR);
+                let Some(dir) = dir.as_ref() else { return false };
+                // SAFETY: the core passes a `const char *` out pointer; the string lives in SYSTEM_DIR.
+                unsafe { *(data as *mut *const c_char) = dir.as_ptr() };
+                true
+            }
+            RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => true,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn savestate_size_is_fixed_at_load_and_accepted_by_a_new_instance() {
+        let _s = lock(&SERIAL);
+        let d = temp_dir("state_size");
+        std::fs::write(d.join("cdi220b.rom"), synthetic_rom()).unwrap();
+        *lock(&SYSTEM_DIR) = Some(CString::new(d.to_str().unwrap()).unwrap());
+        retro_set_environment(Some(system_dir_env));
+        // SAFETY: a null game loads the BIOS without a disc.
+        assert!(unsafe { retro_load_game(std::ptr::null()) });
+        // Buffered MPEG output grows the state before the frontend first asks for its size.
+        lock(&CORE).machine.as_mut().unwrap().bus.dvc.audio_out.extend(std::iter::repeat_n((0.5, 0.5), 100_000));
+        let size = retro_serialize_size();
+        let mut state = vec![0u8; size];
+        assert!(retro_serialize(state.as_mut_ptr() as *mut c_void, size));
+        retro_unload_game();
+        // SAFETY: as above.
+        assert!(unsafe { retro_load_game(std::ptr::null()) });
+        assert_eq!(retro_serialize_size(), size);
+        assert!(retro_unserialize(state.as_ptr() as *const c_void, size));
+        assert_eq!(lock(&CORE).machine.as_ref().unwrap().bus.dvc.audio_out.len(), 100_000);
+        retro_unload_game();
+        retro_set_environment(None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -190,7 +190,7 @@ unsafe extern "C" fn input_state_cb(port: c_uint, device: c_uint, _index: c_uint
 }
 
 fn usage() -> ! {
-    eprintln!("usage: test_host <core.so> <system_dir> [frames=600] [game_path|none] [--replay <script|@file> | --memory] [--sample <n>] [--roundtrip <frame>] [--option <key>=<value>]... [--reset-at <frame> [--reset-option <key>=<value>]...] [--audio-out <file.s16>] [--state-out <frame> <file>] [--state-in <file>] [--timing <slow_ms>]");
+    eprintln!("usage: test_host <core.so> <system_dir> [frames=600] [game_path|none] [--replay <script|@file> | --memory] [--sample <n>] [--roundtrip <frame> [--fresh]] [--option <key>=<value>]... [--reset-at <frame> [--reset-option <key>=<value>]...] [--audio-out <file.s16>] [--state-out <frame> <file>] [--state-in <file>] [--timing <slow_ms>]");
     std::process::exit(2);
 }
 
@@ -288,6 +288,7 @@ fn main() {
     let mut memory: Option<Memory> = None;
     let mut sample = 0u64;
     let mut roundtrip: Option<u64> = None;
+    let mut fresh = false;
     let mut options = Vec::new();
     let mut reset_at: Option<u64> = None;
     let mut reset_options: Vec<(CString, CString)> = Vec::new();
@@ -311,6 +312,7 @@ fn main() {
             "--memory" => memory = Some(Memory { ready: 0, launched: false, was_ready: false, alt: 0, pointer: (0, 0, false) }),
             "--sample" => { i += 1; sample = a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()); }
             "--roundtrip" => { i += 1; roundtrip = Some(a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())); }
+            "--fresh" => fresh = true,
             "--option" => {
                 i += 1;
                 let (k, v) = a.get(i).and_then(|s| s.split_once('=')).unwrap_or_else(|| usage());
@@ -499,6 +501,13 @@ fn main() {
                 step(frame, &mut replay, &mut memory);
             }
             let a = result();
+            if fresh {
+                // A new core instance of the same content takes the state.
+                unload_game();
+                assert!(load_game(gi.as_ref().map_or(std::ptr::null(), |g| g as *const GameInfo)), "reload failed");
+                // A frontend asks for the size right after loading the content.
+                assert_eq!(serialize_size(), size, "state size differs in the new instance");
+            }
             let t = std::time::Instant::now();
             assert!(unserialize(saved.as_ptr() as *const c_void, size), "retro_unserialize failed");
             let load_ms = t.elapsed().as_secs_f64() * 1e3;
