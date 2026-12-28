@@ -319,9 +319,7 @@ impl SlaveHle {
                         0xC0..=0xCF => {
                             ch.in_count = 5;
                         }
-                        0xF0 => {
-                            ch.in_count = 17;
-                        }
+                        // Includes 0xF0 (front panel write position): its display bytes arrive on channel 1
                         _ => {
                             ch.in_index = 0;
                             ch.in_count = 0;
@@ -631,6 +629,19 @@ mod tests {
         // Unmuted cross-mix -> cmd=0xC0, payload=[0, 6, 0, 6]
         send(&mut s, [0xC0, 0x00, 0x06, 0x00, 0x06]);
         assert_eq!(s.attenuation, [0xFF, 0x80, 0xFF, 0x80]);
+    }
+
+    #[test]
+    fn ch2_front_panel_command_takes_no_ch2_bytes() {
+        let mut s = SlaveHle::new();
+        s.write(4, 0xF0);
+        for _ in 0..16 {
+            s.write(2, 0x20);
+        }
+        for b in [0xC5, 0x01, 0x00, 0x01, 0x00] {
+            s.write(4, b);
+        }
+        assert_eq!(s.attenuation, [0xE4, 0, 0xE4, 0]);
     }
 
     #[test]
