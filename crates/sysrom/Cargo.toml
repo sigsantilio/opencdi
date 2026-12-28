@@ -1,0 +1,11 @@
+[package]
+name = "sysrom"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Host-side CD-i system software for the OpenCDI emulator"
+
+[dependencies]
+
+[dev-dependencies]
+m68k = "0.12.1"

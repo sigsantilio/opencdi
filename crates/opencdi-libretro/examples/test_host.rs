@@ -81,6 +81,8 @@ struct HostState {
     options: Vec<(CString, CString)>,
     map_counts: Vec<u32>,
     audio_out: Option<Vec<u8>>,
+    // FNV of the samples of the current retro_run only, for the per-frame timeline
+    audio_frame: u64,
 }
 
 static HOST: Mutex<Option<HostState>> = Mutex::new(None);
@@ -165,6 +167,7 @@ unsafe extern "C" fn audio_batch_cb(data: *const i16, frames: usize) -> usize {
         let s = unsafe { std::slice::from_raw_parts(data, frames * 2) };
         for &x in s {
             h.audio = fnv(h.audio, &x.to_le_bytes());
+            h.audio_frame = fnv(h.audio_frame, &x.to_le_bytes());
         }
         if let Some(out) = h.audio_out.as_mut() {
             out.extend(s.iter().flat_map(|x| x.to_le_bytes()));
@@ -190,7 +193,7 @@ unsafe extern "C" fn input_state_cb(port: c_uint, device: c_uint, _index: c_uint
 }
 
 fn usage() -> ! {
-    eprintln!("usage: test_host <core.so> <system_dir> [frames=600] [game_path|none] [--replay <script|@file> | --memory] [--sample <n>] [--roundtrip <frame>] [--option <key>=<value>]... [--reset-at <frame> [--reset-option <key>=<value>]...] [--audio-out <file.s16>] [--state-out <frame> <file>] [--state-in <file>] [--timing <slow_ms>]");
+    eprintln!("usage: test_host <core.so> <system_dir|none> [frames=600] [game_path|none] [--replay <script|@file> | --memory] [--sample <n>] [--roundtrip <frame> [--fresh]] [--option <key>=<value>]... [--reset-at <frame> [--reset-option <key>=<value>]...] [--audio-out <file.s16>] [--state-out <frame> <file>] [--state-in <file>] [--timing <slow_ms>] [--every-frame-state] [--rewind <at> <back>] [--runahead] [--timeline <from> <to>]");
     std::process::exit(2);
 }
 
@@ -288,6 +291,7 @@ fn main() {
     let mut memory: Option<Memory> = None;
     let mut sample = 0u64;
     let mut roundtrip: Option<u64> = None;
+    let mut fresh = false;
     let mut options = Vec::new();
     let mut reset_at: Option<u64> = None;
     let mut reset_options: Vec<(CString, CString)> = Vec::new();
@@ -295,6 +299,8 @@ fn main() {
     let mut state_out: Option<(u64, String)> = None;
     let mut state_in: Option<String> = None;
     let mut timing: Option<f64> = None;
+    // Frontend features: a state every frame (rewind buffer), rewind <at> <back>, one frame of run-ahead, and the timeline digest range
+    let (mut every_state, mut runahead, mut rewind, mut timeline_range) = (false, false, None::<(u64, u64)>, None::<(u64, u64)>);
     let mut i = if a.len() > 4 && !a[4].starts_with("--") { 5 } else { 4 };
     while i < a.len() {
         match a[i].as_str() {
@@ -311,6 +317,7 @@ fn main() {
             "--memory" => memory = Some(Memory { ready: 0, launched: false, was_ready: false, alt: 0, pointer: (0, 0, false) }),
             "--sample" => { i += 1; sample = a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()); }
             "--roundtrip" => { i += 1; roundtrip = Some(a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())); }
+            "--fresh" => fresh = true,
             "--option" => {
                 i += 1;
                 let (k, v) = a.get(i).and_then(|s| s.split_once('=')).unwrap_or_else(|| usage());
@@ -330,6 +337,18 @@ fn main() {
             }
             "--state-in" => { i += 1; state_in = Some(a.get(i).cloned().unwrap_or_else(|| usage())); }
             "--timing" => { i += 1; timing = Some(a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())); }
+            "--every-frame-state" => every_state = true,
+            "--runahead" => runahead = true,
+            "--rewind" => {
+                let at = a.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage());
+                rewind = Some((at, a.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())));
+                i += 2;
+            }
+            "--timeline" => {
+                let from = a.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage());
+                timeline_range = Some((from, a.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())));
+                i += 2;
+            }
             _ => usage(),
         }
         i += 1;
@@ -337,8 +356,16 @@ fn main() {
     if (replay.is_some() && memory.is_some()) || (memory.is_some() && game.is_none()) || roundtrip.is_some_and(|n| n >= frames) || reset_at.is_some_and(|n| n >= frames) {
         usage();
     }
+    // "none" gives the core an empty system directory (no BIOS, no cartridge).
+    let empty_dir = (a[2] == "none").then(|| {
+        let d = std::env::temp_dir().join(format!("opencdi-test-host-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("create empty system dir");
+        d
+    });
+    let sysdir = empty_dir.as_ref().map_or(a[2].clone(), |d| d.display().to_string());
     *HOST.lock().unwrap() = Some(HostState {
-        sysdir: CString::new(a[2].as_str()).unwrap(),
+        sysdir: CString::new(sysdir).unwrap(),
         video_all: FNV_OFFSET,
         video_last: FNV_OFFSET,
         frames: 0,
@@ -352,6 +379,7 @@ fn main() {
         options,
         map_counts: Vec::new(),
         audio_out: audio_out.as_ref().map(|_| Vec::new()),
+        audio_frame: FNV_OFFSET,
     });
 
     unsafe {
@@ -433,6 +461,10 @@ fn main() {
             set_port(0, DEVICE_POINTER);
         }
         let times = std::cell::RefCell::new(Vec::<f64>::new());
+        let timeline = std::cell::RefCell::new(Vec::<Option<(u64, u64)>>::new());
+        let (mismatches, compared, size_changes) = (std::cell::RefCell::new(0u64), std::cell::RefCell::new(0u64), std::cell::RefCell::new(0u64));
+        let state_size = std::cell::RefCell::new(serialize_size());
+        let ring = std::cell::RefCell::new(std::collections::BTreeMap::<u64, Vec<u8>>::new());
         let step = |frame: u64, replay: &mut Option<Replay>, memory: &mut Option<Memory>| {
             if let Some(r) = replay.as_mut() {
                 let (pointer, pad) = r.at(frame);
@@ -458,7 +490,44 @@ fn main() {
                 println!("RESET at={} maps_before={:?} maps_after={:?}", frame, before, after);
             }
             let t = std::time::Instant::now();
+            with_host(|h| h.audio_frame = FNV_OFFSET);
             run();
+            let out = with_host(|h| (h.video_last, h.audio_frame));
+            {
+                let mut tl = timeline.borrow_mut();
+                if tl.len() <= frame as usize {
+                    tl.resize(frame as usize + 1, None);
+                }
+                // a frame seen before (rewind replay, run-ahead) must look and sound the same
+                match tl[frame as usize] {
+                    Some(seen) if seen != out => *mismatches.borrow_mut() += 1,
+                    Some(_) => *compared.borrow_mut() += 1,
+                    None => tl[frame as usize] = Some(out),
+                }
+            }
+            if every_state || runahead || rewind.is_some() {
+                let size = serialize_size();
+                if size != *state_size.borrow() {
+                    *size_changes.borrow_mut() += 1;
+                    *state_size.borrow_mut() = size;
+                }
+                let mut buf = vec![0u8; size];
+                assert!(serialize(buf.as_mut_ptr() as *mut c_void, size), "retro_serialize failed");
+                if runahead {
+                    // run-ahead: the next frame is emulated and shown, then the state goes back
+                    with_host(|h| h.audio_frame = FNV_OFFSET);
+                    run();
+                    let ahead = with_host(|h| (h.video_last, h.audio_frame));
+                    assert!(unserialize(buf.as_ptr() as *const c_void, size), "retro_unserialize failed");
+                    let mut tl = timeline.borrow_mut();
+                    if tl.len() <= frame as usize + 1 {
+                        tl.resize(frame as usize + 2, None);
+                    }
+                    tl[frame as usize + 1] = Some(ahead);
+                }
+                ring.borrow_mut().insert(frame, buf);
+                ring.borrow_mut().retain(|&f, _| f + rewind.map_or(1, |(_, back)| back + 2) > frame);
+            }
             if let Some(slow) = timing {
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 times.borrow_mut().push(ms);
@@ -479,8 +548,29 @@ fn main() {
             }
         };
         let split = roundtrip.unwrap_or(frames);
-        for frame in 0..split {
+        let mut frame = 0;
+        let mut rewound = false;
+        while frame < split {
             step(frame, &mut replay, &mut memory);
+            if let Some((at, back)) = rewind.filter(|&(at, _)| !rewound && frame + 1 == at) {
+                // rewind: load the state saved after frame at-back-1 and play the same frames again
+                let st = ring.borrow().get(&(at - back - 1)).cloned().expect("rewind state");
+                assert!(unserialize(st.as_ptr() as *const c_void, st.len()), "retro_unserialize failed");
+                rewound = true;
+                frame = at - back;
+                continue;
+            }
+            frame += 1;
+        }
+        if every_state || runahead || rewind.is_some() || timeline_range.is_some() {
+            let tl = timeline.borrow();
+            let (from, to) = timeline_range.unwrap_or((1, frames.saturating_sub(1)));
+            let mut d = FNV_OFFSET;
+            for f in from..to.min(tl.len() as u64) {
+                let (v, au) = tl[f as usize].unwrap_or((0, 0));
+                d = fnv(fnv(d, &v.to_le_bytes()), &au.to_le_bytes());
+            }
+            println!("FRONTEND timeline={}..{} digest={:016x} compared={} mismatched={} size_changes={} state_size={}", from, to, d, compared.borrow(), mismatches.borrow(), size_changes.borrow(), state_size.borrow());
         }
         if let Some(at) = roundtrip {
             // Save at `at`, run to the end (A), load, run the same frames with the same input again (B); A and B must match.
@@ -499,6 +589,13 @@ fn main() {
                 step(frame, &mut replay, &mut memory);
             }
             let a = result();
+            if fresh {
+                // A new core instance of the same content takes the state.
+                unload_game();
+                assert!(load_game(gi.as_ref().map_or(std::ptr::null(), |g| g as *const GameInfo)), "reload failed");
+                // A frontend asks for the size right after loading the content.
+                assert_eq!(serialize_size(), size, "state size differs in the new instance");
+            }
             let t = std::time::Instant::now();
             assert!(unserialize(saved.as_ptr() as *const c_void, size), "retro_unserialize failed");
             let load_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -538,6 +635,9 @@ fn main() {
             );
             unload_game();
             deinit();
+            if let Some(d) = &empty_dir {
+                let _ = std::fs::remove_dir_all(d);
+            }
             return;
         }
 
@@ -565,5 +665,8 @@ fn main() {
         });
         unload_game();
         deinit();
+        if let Some(d) = &empty_dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }

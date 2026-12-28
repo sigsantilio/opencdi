@@ -402,6 +402,15 @@ impl Ciap {
         }
     }
 
+    /// Sets the attenuation registers from linear gains 0..255 (left-to-left, left-to-right, right-to-right, right-to-left).
+    #[cfg(feature = "sysrom")]
+    pub fn set_gains(&mut self, g: [u8; 4]) {
+        let v = |x: u8| -> u16 { if x == 0 { 0x3F } else { ((-20.0 * (x as f32 / 255.0).log10() / 2.0).round() as u16).min(0x3E) } };
+        let (ll, lr, rr, rl) = (v(g[0]), v(g[1]), v(g[2]), v(g[3]));
+        self.regs[(REG_ATT_LEFT >> 1) as usize] = (ll << 8) | rl;
+        self.regs[(REG_ATT_RIGHT >> 1) as usize] = (rr << 8) | lr;
+    }
+
     /// Output gains from the attenuation registers (left-to-left, left-to-right, right-to-right, right-to-left); None while they pass stereo straight through.
     pub fn attenuation(&self) -> Option<[f32; 4]> {
         let (a, b) = (self.reg(REG_ATT_LEFT), self.reg(REG_ATT_RIGHT));
