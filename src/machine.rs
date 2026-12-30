@@ -76,6 +76,11 @@ impl Machine {
         rom[..len].copy_from_slice(&img.data[..len]);
         // Reset vectors (SSP at 0, PC at 4) are read from plane A RAM, as in CdiBus::load_rom.
         self.bus.mcd212.plane_a[0..8].copy_from_slice(&rom[0..8]);
+        // A cartridge fitted for the built-in system software has no ROM of its own
+        #[cfg(feature = "sysrom")]
+        if self.bus.dvc.rom.as_ref().is_some_and(|r| r[0..2] == [0xFF, 0xFF]) {
+            self.fit_dvc_own_rom();
+        }
     }
 
     /// Replaces the system ROM by the built-in stub image and system software (no ROM file needed) on the given board.
@@ -114,10 +119,22 @@ impl Machine {
         self.bus.dvc.impeg = self.bus.board == BoardKind::Mono4;
     }
 
-    /// Fits the cartridge without its ROM: the built-in system software brings the drivers.
+    /// Fits the cartridge without its ROM file: the built-in system software brings the drivers, a player's own ROM gets a generated image.
     pub fn fit_dvc_without_rom(&mut self) {
+        #[cfg(feature = "sysrom")]
+        if self.sysrom.is_none() {
+            return self.fit_dvc_own_rom();
+        }
         self.bus.dvc.load_rom_bytes(&[]);
         self.bus.dvc.impeg = self.bus.board == BoardKind::Mono4;
+    }
+
+    /// Fits the cartridge with the ROM image that the `sysrom` crate generates.
+    #[cfg(feature = "sysrom")]
+    pub fn fit_dvc_own_rom(&mut self) {
+        let impeg = self.bus.board == BoardKind::Mono4;
+        self.bus.dvc.load_rom_bytes(&sysrom::rom::build(impeg).expect("generated cartridge ROM"));
+        self.bus.dvc.impeg = impeg;
     }
 
     /// Reads a cartridge ROM checked for a board: IMPEG on Mono-IV, VMPEG (or an unknown image) on Mono-I.

@@ -449,12 +449,9 @@ fn fit_builtin_dvc(_m: &mut Machine) -> bool {
     false
 }
 
-// Without a cartridge ROM the built-in system software brings its own cartridge drivers; false on a system ROM image.
+// Without a cartridge ROM file: the built-in system software's own drivers, or a generated cartridge ROM for a player's system ROM.
 #[cfg(feature = "sysrom")]
 fn fit_builtin_dvc(m: &mut Machine) -> bool {
-    if m.sysrom.is_none() {
-        return false;
-    }
     m.fit_dvc_without_rom();
     info!("Digital Video Cartridge fitted with the built-in drivers (no cartridge ROM)");
     true
@@ -659,7 +656,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "sysrom")]
         println!("  --sysrom                 Use the built-in system software (no BIOS file); needs a disc");
         #[cfg(feature = "sysrom")]
-        println!("  --dvc builtin            With --sysrom: use the built-in cartridge drivers even when a cartridge ROM is found");
+        println!("  --dvc builtin            Use the built-in cartridge drivers even when a cartridge ROM is found");
         return Ok(());
     }
     // --recent alone lists the recent disc images; --recent <n> boots number n

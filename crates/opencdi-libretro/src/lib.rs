@@ -1157,7 +1157,7 @@ fn bios_is_mono4(bios: &Path) -> bool {
 // Resolves the load-time options (DVC cartridge, region) into a spec and boots it; used by load and reset.
 fn resolve_spec(dir: &Path, system: System, disc: Option<PathBuf>) -> Result<(LoadSpec, Machine, bool), String> {
     let mono4 = system.is_mono4();
-    let builtin = matches!(system, System::Builtin(_));
+    let builtin = matches!(system, System::Builtin(_)) || cfg!(feature = "sysrom");
     let dvc = if option_value(OPT_DVC).as_deref() == Some("off") {
         log(RETRO_LOG_INFO, "DVC cartridge off (core option)");
         None
