@@ -5,9 +5,12 @@ use input::{Input, Table};
 use libretro::*;
 use opencdi::audio;
 use opencdi::bios;
+use opencdi::bus::BoardKind;
 use opencdi::deinterlace::Deinterlacer;
 use opencdi::machine::Machine;
 use opencdi::mcd212::{draw_crosshair, CrosshairMode, VideoMode, SCREEN_HEIGHT, SCREEN_WIDTH};
+#[cfg(feature = "sysrom")]
+use opencdi::savestate::StateError;
 use opencdi::savestate::{Reader, State};
 use std::ffi::{CStr, CString, c_char, c_uint, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,7 +26,7 @@ pub const DVC_NAMES: &[&str] = &["vmpega.rom", "cdimono1.zip", "cdibios.zip"];
 pub const IMPEG_NAMES: &[&str] = &["impega.rom"];
 const MESSAGE_FRAMES: c_uint = 360;
 const AUDIO_RATE: u32 = opencdi::audio::OUT_RATE;
-// Room above the size measured at the first serialize_size call, for buffers that grow later (DVC decoder, FIFOs).
+// Room above the state size of a freshly loaded machine, for buffers that grow while running (DVC decoder, FIFOs).
 const STATE_HEADROOM: usize = 4 << 20;
 const STATE_ALIGN: usize = 64 << 10;
 
@@ -37,9 +40,32 @@ struct Callbacks {
     input_state: retro_input_state_t,
 }
 
+// What runs the CD-i: a system ROM file, or the built-in system software for a board.
+#[derive(Clone, Debug, PartialEq)]
+enum System {
+    Rom(PathBuf),
+    Builtin(BoardKind),
+}
+
+impl System {
+    fn is_mono4(&self) -> bool {
+        match self {
+            System::Rom(p) => bios_is_mono4(p),
+            System::Builtin(b) => *b == BoardKind::Mono4,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            System::Rom(p) => format!("BIOS {}", p.display()),
+            System::Builtin(_) => "built-in system software".into(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct LoadSpec {
-    bios: PathBuf,
+    system: System,
     dvc: Option<PathBuf>,
     disc: Option<PathBuf>,
     mode: VideoMode,
@@ -58,6 +84,11 @@ const OPT_ANALOG_SPEED_X: &CStr = c"opencdi_analog_speed_x";
 const OPT_ANALOG_SPEED_Y: &CStr = c"opencdi_analog_speed_y";
 const OPT_CURSOR_BOOST: &CStr = c"opencdi_cursor_boost";
 const OPT_AUTOPLAY: &CStr = c"opencdi_autoplay";
+const OPT_SYSTEM: &CStr = c"opencdi_system_software";
+const SYSROM: bool = cfg!(feature = "sysrom");
+const OPTION_COUNT: usize = 13 + SYSROM as usize;
+// Stands for the cartridge without its ROM, with the built-in system software's drivers.
+const BUILTIN_DVC: &str = "(built-in cartridge drivers)";
 const NO_VALUE: retro_core_option_value = retro_core_option_value { value: std::ptr::null(), label: std::ptr::null() };
 
 const DPAD_SPEED_VALUES: [(&CStr, &CStr); 12] = [
@@ -105,18 +136,26 @@ const fn option_values(list: &[(&CStr, &CStr)]) -> [retro_core_option_value; RET
 }
 
 // Core options v1, terminated by an empty entry; frontends without v1 get VARIABLES below.
-static OPTIONS: Table<[retro_core_option_definition; 14]> = Table([
+static OPTIONS: Table<[retro_core_option_definition; OPTION_COUNT + 1]> = Table([
+    #[cfg(feature = "sysrom")]
+    retro_core_option_definition {
+        key: OPT_SYSTEM.as_ptr(),
+        desc: c"System software (restart)".as_ptr(),
+        info: c"auto runs the CD-i system ROM when one is found in the system directory and the built-in system software otherwise; bios requires the system ROM; built-in runs the built-in system software (no ROM file needed, on the 490 board when the 490 option is on, the disc application starts without the player shell). Takes effect when content is loaded or on restart.".as_ptr(),
+        values: option_values(&[(c"auto", c"auto (ROM if found)"), (c"bios", c"system ROM"), (c"built-in", c"built-in")]),
+        default_value: c"auto".as_ptr(),
+    },
     retro_core_option_definition {
         key: OPT_DVC.as_ptr(),
         desc: c"DVC cartridge (restart)".as_ptr(),
-        info: c"auto fits the VMPEG Digital Video Cartridge when vmpega.rom (or cdimono1.zip holding it) is in the system directory. Needed by Digital Video titles; takes effect when content is loaded.".as_ptr(),
+        info: c"auto fits the VMPEG Digital Video Cartridge when vmpega.rom (or cdimono1.zip holding it) is in the system directory. Without that file the built-in system software uses its own cartridge drivers. Needed by Digital Video titles; takes effect when content is loaded.".as_ptr(),
         values: option_values(&[(c"auto", c"auto"), (c"off", c"off")]),
         default_value: c"auto".as_ptr(),
     },
     retro_core_option_definition {
         key: OPT_MONO4.as_ptr(),
         desc: c"CD-i 490 BIOS, experimental (restart)".as_ptr(),
-        info: c"on also accepts the Mono-IV system ROM (cdi490a.rom) when no Mono-I ROM is found; with impega.rom present (and the DVC option on auto) the IMPEG Digital Video cartridge is fitted. The 490 board is experimental. Takes effect when content is loaded.".as_ptr(),
+        info: c"on also accepts the Mono-IV system ROM (cdi490a.rom) when no Mono-I ROM is found, and runs the built-in system software on the 490 board; with impega.rom present (and the DVC option on auto) the IMPEG Digital Video cartridge is fitted. The 490 board is experimental. Takes effect when content is loaded.".as_ptr(),
         values: option_values(&[(c"off", c"off"), (c"on", c"on")]),
         default_value: c"off".as_ptr(),
     },
@@ -193,13 +232,15 @@ static OPTIONS: Table<[retro_core_option_definition; 14]> = Table([
     retro_core_option_definition {
         key: OPT_AUTOPLAY.as_ptr(),
         desc: c"Start the disc automatically (restart)".as_ptr(),
-        info: c"on clicks PLAY CD-I in the BIOS shell once it is ready, as the standalone OpenCDi does; off leaves the shell waiting for the player, as its --no-autoplay does. Takes effect when content is loaded.".as_ptr(),
+        info: c"on clicks PLAY CD-I in the BIOS shell once it is ready, as the standalone OpenCDi does; off leaves the shell waiting for the player, as its --no-autoplay does. Has no effect with the built-in system software, which starts the disc itself. Takes effect when content is loaded.".as_ptr(),
         values: option_values(&[(c"on", c"on"), (c"off", c"off")]),
         default_value: c"on".as_ptr(),
     },
     retro_core_option_definition { key: std::ptr::null(), desc: std::ptr::null(), info: std::ptr::null(), values: [NO_VALUE; RETRO_NUM_CORE_OPTION_VALUES_MAX], default_value: std::ptr::null() },
 ]);
-static VARIABLES: Table<[retro_variable; 14]> = Table([
+static VARIABLES: Table<[retro_variable; OPTION_COUNT + 1]> = Table([
+    #[cfg(feature = "sysrom")]
+    retro_variable { key: OPT_SYSTEM.as_ptr(), value: c"System software (restart); auto|bios|built-in".as_ptr() },
     retro_variable { key: OPT_DVC.as_ptr(), value: c"DVC cartridge (restart); auto|off".as_ptr() },
     retro_variable { key: OPT_MONO4.as_ptr(), value: c"CD-i 490 BIOS, experimental (restart); off|on".as_ptr() },
     retro_variable { key: OPT_REGION.as_ptr(), value: c"Console region / video standard (restart); auto|pal|ntsc".as_ptr() },
@@ -511,7 +552,7 @@ fn read_cursor_config() -> input::CursorConfig {
 }
 
 // The IMPEG cartridge for the 490 board; only the known dump is fitted.
-fn find_impeg(dir: &Path) -> Option<PathBuf> {
+fn find_impeg(dir: &Path, builtin: bool) -> Option<PathBuf> {
     for p in candidates(dir, IMPEG_NAMES) {
         match Machine::read_dvc_for(&p, opencdi::bus::BoardKind::Mono4) {
             Ok((_, img)) if img.report.status == bios::Status::Ok => {
@@ -526,14 +567,19 @@ fn find_impeg(dir: &Path) -> Option<PathBuf> {
     if !candidates(dir, DVC_NAMES).is_empty() && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         log(RETRO_LOG_WARN, "a VMPEG cartridge ROM is present but does not fit the CD-i 490; it needs impega.rom");
     }
-    log(RETRO_LOG_INFO, "no IMPEG cartridge ROM (impega.rom); Digital Video titles will ask for the cartridge");
+    if !builtin {
+        log(RETRO_LOG_INFO, "no IMPEG cartridge ROM (impega.rom); Digital Video titles will ask for the cartridge");
+    }
     None
 }
 
 // Checks cartridge candidates in order and logs each verdict; only a known VMPEG dump is fitted.
-fn find_dvc(dir: &Path) -> Option<PathBuf> {
+fn find_dvc(dir: &Path, builtin: bool) -> Option<PathBuf> {
     let candidates = candidates(dir, DVC_NAMES);
     if candidates.is_empty() {
+        if builtin {
+            return None;
+        }
         log(RETRO_LOG_INFO, &format!("no DVC cartridge ROM in {} (looked for {}); Digital Video titles will ask for the cartridge", dir.display(), DVC_NAMES.join(", ")));
         return None;
     }
@@ -552,7 +598,9 @@ fn find_dvc(dir: &Path) -> Option<PathBuf> {
             Err(e) => log(RETRO_LOG_WARN, &format!("DVC {}: {}", p.display(), e)),
         }
     }
-    show_message("No usable DVC cartridge ROM (vmpega.rom); Digital Video titles will not play");
+    if !builtin {
+        show_message("No usable DVC cartridge ROM (vmpega.rom); Digital Video titles will not play");
+    }
     None
 }
 
@@ -572,11 +620,30 @@ fn resolve_video_mode(region_opt: Option<&str>, path: Option<&Path>, machine: &M
     }
 }
 
+#[cfg(feature = "sysrom")]
+fn boot_builtin(m: &mut Machine, board: BoardKind) -> Result<(), String> {
+    // Start the disc application as soon as the boot trap has run, without the player's start-up wait.
+    m.sys_start_field = 0;
+    m.load_sysrom(board)
+}
+
+#[cfg(not(feature = "sysrom"))]
+fn boot_builtin(_m: &mut Machine, _board: BoardKind) -> Result<(), String> {
+    Err("this build has no built-in system software".into())
+}
+
 fn boot(spec: &LoadSpec) -> Result<Machine, String> {
     let mut m = Machine::new();
     m.bus.nvram.persist = false;
-    m.load_bios(&spec.bios).map_err(|e| format!("cannot load BIOS {}: {}", spec.bios.display(), e))?;
-    if let Some(p) = &spec.dvc {
+    match &spec.system {
+        System::Rom(p) => {
+            m.load_bios(p).map_err(|e| format!("cannot load BIOS {}: {}", p.display(), e))?;
+        }
+        System::Builtin(board) => boot_builtin(&mut m, *board)?,
+    }
+    if spec.dvc.as_deref() == Some(Path::new(BUILTIN_DVC)) {
+        m.fit_dvc_without_rom();
+    } else if let Some(p) = &spec.dvc {
         let (_, img) = Machine::read_dvc_for(p, m.bus.board).map_err(|e| format!("cannot load DVC ROM {}: {}", p.display(), e))?;
         if img.report.status != bios::Status::Ok {
             return Err(format!("DVC ROM {} changed: {}", p.display(), img.report.message));
@@ -775,8 +842,8 @@ pub extern "C" fn retro_reset() {
         let mut core = lock(&CORE);
         let Some(old_spec) = core.spec.clone() else { return None };
         let Some(dir) = system_directory() else { return None };
-        let bios = bios_for_reset(&dir, &old_spec.bios);
-        match resolve_spec(&dir, bios, old_spec.disc) {
+        let system = system_for_reset(&dir, &old_spec.system);
+        match resolve_spec(&dir, system, old_spec.disc) {
             Ok((spec, mut m, mono4)) => {
                 if let Some(old) = core.machine.as_mut() {
                     preserve_ram_buffers_on_reset(&mut m, old);
@@ -788,7 +855,8 @@ pub extern "C" fn retro_reset() {
                 core.shared_nvram_mode = option_value(OPT_NVRAM_MODE).as_deref() == Some("shared");
                 core.shared_nvram_path = Some(resolve_shared_nvram_paths(&dir, mono4).0);
                 core.input.reset();
-                core.autoplay.reset();
+                let builtin = matches!(core.spec, Some(LoadSpec { system: System::Builtin(_), .. }));
+                core.autoplay.reset(builtin);
                 core.deinterlacer.reset();
                 core.frames_out = 0;
                 core.rtc_seeded = false;
@@ -968,17 +1036,17 @@ fn save_state(core: &mut Core) -> bool {
     true
 }
 
-// Fixed per loaded game (rewind and runahead need a stable size): first measured size plus headroom.
+// Measured before the first frame, so every instance with the same content and options reports the same size.
+fn set_state_size(core: &mut Core) {
+    if save_state(core) {
+        core.state_size = (core.state_buf.len() + STATE_HEADROOM).div_ceil(STATE_ALIGN) * STATE_ALIGN;
+        log(RETRO_LOG_INFO, &format!("savestate size {} bytes ({} used at load)", core.state_size, core.state_buf.len()));
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_serialize_size() -> usize {
-    guard("retro_serialize_size", 0, true, || {
-        let mut core = lock(&CORE);
-        if core.state_size == 0 && save_state(&mut core) {
-            core.state_size = (core.state_buf.len() + STATE_HEADROOM).div_ceil(STATE_ALIGN) * STATE_ALIGN;
-            log(RETRO_LOG_INFO, &format!("savestate size {} bytes ({} used now)", core.state_size, core.state_buf.len()));
-        }
-        core.state_size
-    })
+    guard("retro_serialize_size", 0, true, || lock(&CORE).state_size)
 }
 
 #[unsafe(no_mangle)]
@@ -1019,6 +1087,10 @@ pub extern "C" fn retro_unserialize(data: *const c_void, len: usize) -> bool {
             Ok(fe) => fe,
             Err(e) => {
                 log(RETRO_LOG_WARN, &format!("savestate rejected: {}", e));
+                #[cfg(feature = "sysrom")]
+                if matches!(e, StateError::SavedWithBuiltin | StateError::SavedWithRom) {
+                    show_message(&format!("Savestate not loaded: {e}"));
+                }
                 return false;
             }
         };
@@ -1043,24 +1115,66 @@ pub extern "C" fn retro_cheat_set(_index: c_uint, _enabled: bool, _code: *const 
     guard("retro_cheat_set", (), true, || {})
 }
 
+// How the system option reads: auto is the default and what a frontend without the option gets.
+#[derive(Clone, Copy, PartialEq)]
+enum SystemMode {
+    Auto,
+    Bios,
+    BuiltIn,
+}
+
+fn system_mode() -> SystemMode {
+    if !SYSROM {
+        return SystemMode::Bios;
+    }
+    match option_value(OPT_SYSTEM).as_deref() {
+        Some("bios") => SystemMode::Bios,
+        Some("built-in") => SystemMode::BuiltIn,
+        _ => SystemMode::Auto,
+    }
+}
+
+// Picks the system software from the option; the built-in one runs on the 490 board when the 490 option is on.
+fn choose_system(dir: &Path, allow_mono4: bool) -> Result<System, String> {
+    let builtin = || System::Builtin(if allow_mono4 { BoardKind::Mono4 } else { BoardKind::Mono1 });
+    match system_mode() {
+        SystemMode::Bios => find_bios(dir, allow_mono4).map(System::Rom),
+        SystemMode::BuiltIn => Ok(builtin()),
+        SystemMode::Auto => match find_bios(dir, allow_mono4) {
+            Ok(p) => Ok(System::Rom(p)),
+            Err(e) => {
+                log(RETRO_LOG_INFO, &format!("{}; using the built-in system software", e));
+                Ok(builtin())
+            }
+        },
+    }
+}
+
 fn bios_is_mono4(bios: &Path) -> bool {
     Machine::read_bios(bios).is_ok_and(|(_, img)| img.report.board == Some(bios::Board::Mono4))
 }
 
 // Resolves the load-time options (DVC cartridge, region) into a spec and boots it; used by load and reset.
-fn resolve_spec(dir: &Path, bios: PathBuf, disc: Option<PathBuf>) -> Result<(LoadSpec, Machine, bool), String> {
-    let mono4 = bios_is_mono4(&bios);
+fn resolve_spec(dir: &Path, system: System, disc: Option<PathBuf>) -> Result<(LoadSpec, Machine, bool), String> {
+    let mono4 = system.is_mono4();
+    let builtin = matches!(system, System::Builtin(_));
     let dvc = if option_value(OPT_DVC).as_deref() == Some("off") {
         log(RETRO_LOG_INFO, "DVC cartridge off (core option)");
         None
     } else if mono4 {
-        find_impeg(dir)
+        find_impeg(dir, builtin)
     } else {
-        find_dvc(dir)
+        find_dvc(dir, builtin)
+    };
+    let dvc = if dvc.is_none() && builtin && option_value(OPT_DVC).as_deref() != Some("off") {
+        log(RETRO_LOG_INFO, "no cartridge ROM fitted; using the built-in Digital Video cartridge drivers");
+        Some(PathBuf::from(BUILTIN_DVC))
+    } else {
+        dvc
     };
     let region_opt = option_value(OPT_REGION);
     let initial_mode = resolve_video_mode(region_opt.as_deref(), None, &Machine::new());
-    let mut spec = LoadSpec { bios, dvc, disc, mode: initial_mode };
+    let mut spec = LoadSpec { system, dvc, disc, mode: initial_mode };
     let mut m = boot(&spec)?;
     let target_mode = resolve_video_mode(region_opt.as_deref(), spec.disc.as_deref(), &m);
     if target_mode != spec.mode {
@@ -1070,16 +1184,16 @@ fn resolve_spec(dir: &Path, bios: PathBuf, disc: Option<PathBuf>) -> Result<(Loa
     Ok((spec, m, mono4))
 }
 
-// Picks the BIOS for a reset: a changed board option keeps the loaded image, as the frontend's RAM views are sized for it.
-fn bios_for_reset(dir: &Path, current: &Path) -> PathBuf {
+// Picks the system software for a reset: a changed board option keeps the loaded image, as the frontend's RAM views are sized for it.
+fn system_for_reset(dir: &Path, current: &System) -> System {
     let allow_mono4 = option_value(OPT_MONO4).as_deref() == Some("on");
-    match find_bios(dir, allow_mono4) {
-        Ok(p) if bios_is_mono4(&p) == bios_is_mono4(current) => p,
+    match choose_system(dir, allow_mono4) {
+        Ok(s) if s.is_mono4() == current.is_mono4() => s,
         Ok(_) => {
-            log(RETRO_LOG_WARN, "board option changed; reload the content to switch boards, keeping the current BIOS");
-            current.to_path_buf()
+            log(RETRO_LOG_WARN, "board option changed; reload the content to switch boards, keeping the current system software");
+            current.clone()
         }
-        Err(_) => current.to_path_buf(),
+        Err(_) => current.clone(),
     }
 }
 
@@ -1089,7 +1203,7 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     let dir = system_directory().ok_or("frontend gave no system directory")?;
     opencdi::mcd212::set_studio_levels(option_value(OPT_LEVELS).as_deref() != Some("full"));
     let allow_mono4 = option_value(OPT_MONO4).as_deref() == Some("on");
-    let bios = find_bios(&dir, allow_mono4).inspect_err(|e| show_message(e))?;
+    let system = choose_system(&dir, allow_mono4).inspect_err(|e| show_message(e))?;
     let mut temp = None;
     let disc = if game.is_null() {
         None
@@ -1117,14 +1231,14 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     }
     // SAFETY: SET_INPUT_DESCRIPTORS reads a NULL-terminated static descriptor array.
     unsafe { env_call(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, input::DESCRIPTORS.0.as_ptr() as *mut c_void) };
-    let (spec, mut m, mono4) = resolve_spec(&dir, bios, disc)?;
+    let (spec, mut m, mono4) = resolve_spec(&dir, system, disc)?;
     let shared_nvram_mode = option_value(OPT_NVRAM_MODE).as_deref() == Some("shared");
     let (shared_primary, shared_fallback) = resolve_shared_nvram_paths(&dir, mono4);
     load_shared_nvram_into_machine(&mut m, &shared_primary, &shared_fallback);
     let is_no_game = spec.disc.is_none();
     log(RETRO_LOG_INFO, &format!(
-        "BIOS {}, DVC {}, disc {}, {:?}, nvram_mode={}",
-        spec.bios.display(),
+        "{}, DVC {}, disc {}, {:?}, nvram_mode={}",
+        spec.system.describe(),
         spec.dvc.as_ref().map_or("none".into(), |d| d.display().to_string()),
         spec.disc.as_ref().map_or("none".into(), |d| d.display().to_string()),
         spec.mode,
@@ -1141,7 +1255,8 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     core.input.reset();
     core.input.config = cursor_config;
     core.autoplay.enabled = autoplay_on;
-    core.autoplay.reset();
+    let builtin = matches!(core.spec, Some(LoadSpec { system: System::Builtin(_), .. }));
+    core.autoplay.reset(builtin);
     core.deinterlace = deinterlace;
     core.deinterlacer.reset();
     core.crosshair = crosshair;
@@ -1150,7 +1265,7 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     core.is_no_game = is_no_game;
     core.rtc_seeded = false;
     core.frames_out = 0;
-    core.state_size = 0;
+    set_state_size(&mut core);
     let descs = core.machine.as_mut().map(build_memory_descriptors).unwrap_or_default();
     drop(core);
     publish_memory_descriptors(&descs);
@@ -1287,12 +1402,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(feature = "sysrom")]
+    #[test]
+    fn auto_falls_back_to_the_built_in_system_software_when_no_rom_is_found() {
+        let d = temp_dir("builtin");
+        assert_eq!(choose_system(&d, false).unwrap(), System::Builtin(BoardKind::Mono1));
+        assert_eq!(choose_system(&d, true).unwrap(), System::Builtin(BoardKind::Mono4));
+        std::fs::write(d.join("cdi.rom"), synthetic_rom()).unwrap();
+        assert!(matches!(choose_system(&d, false), Ok(System::Rom(_))));
+        let mut m = Machine::new();
+        assert!(boot_builtin(&mut m, BoardKind::Mono1).is_ok());
+        assert!(m.sysrom.is_some() && m.bus.mono4.is_none());
+        let mut m = Machine::new();
+        assert!(boot_builtin(&mut m, BoardKind::Mono4).is_ok());
+        assert!(m.sysrom.is_some() && m.bus.mono4.is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(feature = "sysrom"))]
+    #[test]
+    fn without_the_sysrom_feature_a_missing_rom_is_an_error() {
+        let d = temp_dir("norom");
+        assert!(choose_system(&d, false).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn autoplay_leaves_the_pointer_alone_with_the_built_in_system_software() {
+        let mut a = autoplay::Autoplay::new();
+        a.reset(true);
+        let mut m = Machine::new();
+        m.bus.cdrom = None;
+        assert!(!a.holds_pointer(&m));
+        assert!(!a.step(&mut m));
+    }
+
     #[test]
     fn find_dvc_fits_only_a_known_vmpega_dump() {
         let d = temp_dir("dvc");
-        assert_eq!(find_dvc(&d), None);
+        assert_eq!(find_dvc(&d, false), None);
         std::fs::write(d.join("VMPEGA.ROM"), &synthetic_rom()[..bios::DVC_ROM_SIZE]).unwrap();
-        assert_eq!(find_dvc(&d), None);
+        assert_eq!(find_dvc(&d, false), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1315,6 +1465,47 @@ mod tests {
         assert_eq!(retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), 0);
         retro_deinit();
         assert!(!POISONED.load(Ordering::SeqCst), "retro_deinit clears the poison");
+    }
+
+    static SYSTEM_DIR: Mutex<Option<CString>> = Mutex::new(None);
+
+    unsafe extern "C" fn system_dir_env(cmd: c_uint, data: *mut c_void) -> bool {
+        match cmd {
+            RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+                let dir = lock(&SYSTEM_DIR);
+                let Some(dir) = dir.as_ref() else { return false };
+                // SAFETY: the core passes a `const char *` out pointer; the string lives in SYSTEM_DIR.
+                unsafe { *(data as *mut *const c_char) = dir.as_ptr() };
+                true
+            }
+            RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => true,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn savestate_size_is_fixed_at_load_and_accepted_by_a_new_instance() {
+        let _s = lock(&SERIAL);
+        let d = temp_dir("state_size");
+        std::fs::write(d.join("cdi220b.rom"), synthetic_rom()).unwrap();
+        *lock(&SYSTEM_DIR) = Some(CString::new(d.to_str().unwrap()).unwrap());
+        retro_set_environment(Some(system_dir_env));
+        // SAFETY: a null game loads the BIOS without a disc.
+        assert!(unsafe { retro_load_game(std::ptr::null()) });
+        // Buffered MPEG output grows the state before the frontend first asks for its size.
+        lock(&CORE).machine.as_mut().unwrap().bus.dvc.audio_out.extend(std::iter::repeat_n((0.5, 0.5), 100_000));
+        let size = retro_serialize_size();
+        let mut state = vec![0u8; size];
+        assert!(retro_serialize(state.as_mut_ptr() as *mut c_void, size));
+        retro_unload_game();
+        // SAFETY: as above.
+        assert!(unsafe { retro_load_game(std::ptr::null()) });
+        assert_eq!(retro_serialize_size(), size);
+        assert!(retro_unserialize(state.as_ptr() as *const c_void, size));
+        assert_eq!(lock(&CORE).machine.as_ref().unwrap().bus.dvc.audio_out.len(), 100_000);
+        retro_unload_game();
+        retro_set_environment(None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1406,14 +1597,14 @@ mod tests {
 
         let mut a = autoplay::Autoplay::new();
         assert!(a.enabled);
-        a.reset();
+        a.reset(false);
 
         // Older savestate with empty/truncated frontend section marks autoplay as already launched.
         let mut r = Reader::new(&[]);
         a.load_or_launched(&mut r);
 
         // Save after reset preserves the unlaunched state across load_or_launched.
-        a.reset();
+        a.reset(false);
         let mut buf = Vec::new();
         a.save(&mut buf);
         let mut a2 = autoplay::Autoplay::new();
@@ -1837,9 +2028,9 @@ mod autoplay {
             Autoplay { enabled: true, frames: 0, launched: false, ready: 0 }
         }
 
-        // Power on: the clicks may run again; the option stays.
-        pub fn reset(&mut self) {
-            *self = Autoplay { enabled: self.enabled, ..Autoplay::new() };
+        // Power on: the clicks may run again; the option stays. The built-in system software has no shell to click, so it counts as launched.
+        pub fn reset(&mut self, builtin: bool) {
+            *self = Autoplay { enabled: self.enabled, launched: builtin, ..Autoplay::new() };
         }
 
         // The program's update_input stands aside on the same test.

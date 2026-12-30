@@ -10,9 +10,10 @@ autobins = false
 [features]
 default = ["host"]
 host = ["dep:winit", "dep:softbuffer", "dep:cpal", "dep:gilrs", "dep:env_logger", "dep:png", "dep:rfd", "dep:muda"]
+sysrom = ["dep:sysrom"]
 
 [workspace]
-members = ["crates/opencdi-libretro"]
+members = ["crates/opencdi-libretro", "crates/sysrom"]
 
 [[bin]]
 name = "opencdi"
@@ -28,6 +29,7 @@ name = "test_slave_protocol"
 path = "src/bin/test_slave_protocol.rs"
 
 [dependencies]
+sysrom = { path = "crates/sysrom", optional = true }
 bincode = "1.3.3"
 byteorder = "1.5.0"
 chd = "0.3.4"

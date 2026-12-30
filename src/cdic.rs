@@ -761,7 +761,7 @@ impl Cdic {
         ]
     }
 
-    fn build_toc_packets(cd: &CdRom) -> Vec<[u8; 5]> {
+    pub(crate) fn build_toc_packets(cd: &CdRom) -> Vec<[u8; 5]> {
         let bcd = |v: u32| (((v / 10) << 4) | (v % 10)) as u8;
         let total_abs = cd.total_sectors + 150;
         let total_mins = total_abs / (60 * 75);
