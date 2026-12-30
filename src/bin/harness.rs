@@ -44,7 +44,7 @@ fn dump_ppm(fb: &[u32], path: &str) {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: harness <bios.rom> <disc|none> <frames> [--dvc <rom>|builtin|own] [--video-levels full|studio] [--ppm <out.ppm>] [--ntsc] [--autoplay [--print-autoplay-script]] [--input <script|@file>] [--sample <n> [--sample-audio]] [--dump-every <n> <prefix>] [--roundtrip <frame> [--roundtrip-fresh]] [--counters] [--idle-pc <hex>] [--board mono1|mono4] [--audio-out <file.s16>] [--nvram-out <file>]");
+    eprintln!("usage: harness <bios.rom> <disc|none> <frames> [--dvc <rom>|builtin] [--video-levels full|studio] [--ppm <out.ppm>] [--ntsc] [--autoplay [--print-autoplay-script]] [--input <script|@file>] [--sample <n> [--sample-audio]] [--dump-every <n> <prefix>] [--roundtrip <frame> [--roundtrip-fresh]] [--counters] [--idle-pc <hex>] [--board mono1|mono4] [--audio-out <file.s16>] [--nvram-out <file>]");
     std::process::exit(2);
 }
 
@@ -149,13 +149,10 @@ fn main() {
         }
         log(format!("board {:?}", m.bus.board));
         if dvc.is_some_and(|p| p == "builtin") {
-            m.fit_dvc_without_rom();
-            log("dvc: no cartridge ROM, drivers from sysrom".into());
-        } else if dvc.is_some_and(|p| p == "own") {
             #[cfg(not(feature = "sysrom"))]
-            panic!("--dvc own needs the sysrom feature");
+            panic!("--dvc builtin needs the sysrom feature");
             #[cfg(feature = "sysrom")]
-            m.fit_dvc_own_rom();
+            m.fit_dvc_generated();
             log("dvc: generated cartridge ROM".into());
         } else if let Some(p) = dvc {
             let report = m.load_dvc(p).unwrap_or_else(|e| panic!("load dvc {}: {}", p, e));

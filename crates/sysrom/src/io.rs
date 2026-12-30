@@ -23,8 +23,6 @@ pub enum Dev {
     Vid,
     Kb,
     Guest(usize),
-    // a half of the cartridge without its ROM: video or audio
-    Movie(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -280,10 +278,6 @@ impl Kernel {
         self.path_of(ci, num).and_then(|i| self.io.paths[i].as_ref()).map(|p| &p.dev)
     }
 
-    pub(crate) fn path_index(&self, ci: usize, num: u32) -> Option<usize> {
-        self.path_of(ci, num)
-    }
-
     fn path_of(&self, ci: usize, num: u32) -> Option<usize> {
         let p = self.procs[ci].as_ref().unwrap();
         let n = (num & 0xFFFF) as usize;
@@ -352,14 +346,6 @@ impl Kernel {
                     }
                     return self.gio_call(h, ci, call, gp, r);
                 }
-            }
-        }
-        if call == 0x8D || call == 0x8E {
-            if let Some((pi, audio)) = self.path_of(ci, r.d[0]).and_then(|pi| match self.io.paths[pi].as_ref()?.dev {
-                Dev::Movie(audio) => Some((pi, audio)),
-                _ => None,
-            }) {
-                return self.film_call(h, ci, call == 0x8E, pi, audio, r);
             }
         }
         match call {
@@ -468,10 +454,6 @@ impl Kernel {
                         // 5 to 10 lines for an inherited path another process still holds, 5 to 7 in titles
                         self.close_shared = self.io.paths[pi].as_ref().is_some_and(|p| p.refs > 1);
                         // 75 to 86 lines, 71 with a cartridge
-                        // 93 to 95 lines for the audio half, 120 to 139 for the video one
-                        if let (Some(Dev::Movie(audio)), false) = (self.io.paths[pi].as_ref().map(|p| p.dev.clone()), self.close_shared) {
-                            self.extra_lines += if audio { 59 } else { 96 };
-                        }
                         self.extra_lines += if vid && !self.close_shared { if self.cart.is_some() { 33 } else { 38 } } else { 0 };
                         self.close_path(h, pi);
                         // The extension module is released when the owning path closes
@@ -507,8 +489,7 @@ impl Kernel {
         if let Some(di) = self.guest_desc(h, &name) {
             return self.gio_open(h, ci, r, di);
         }
-        let film = self.film_name(&name);
-        let dev = match film.map_or_else(|| resolve(&name), |audio| Target::Dev(Dev::Movie(audio))) {
+        let dev = match resolve(&name) {
             Target::Dev(d) => d,
             Target::Nv(f) => {
                 let mut w = NvWin(h);
@@ -611,12 +592,6 @@ impl Kernel {
         }
         if matches!(dev, Dev::Cd { .. }) {
             self.disc_block(h.mono4());
-        }
-        if let Dev::Movie(audio) = dev {
-            if let Err(e) = self.film_attach(h, audio) {
-                mem.iter().for_each(|b| self.mem.free(b.0, b.1));
-                return Out::Err(e);
-            }
         }
         let pi = self.io.open_path(dev);
         self.io.paths[pi].as_mut().unwrap().mem = mem;

@@ -651,9 +651,6 @@ impl Kernel {
             // 162
             return if self.cart.is_some() { 162 } else { 185 };
         }
-        if let Some(&Dev::Movie(audio)) = self.path_dev(ci, r.d[0]) {
-            return self.film_open_lines(audio);
-        }
         let lines = match self.path_dev(ci, r.d[0]) {
             // 5 to 7 lines less than a file in it; an open by a bare name takes 4 to 5 lines less than by a full one (io.rs)
             Some(Dev::Nvr { .. }) if self.cart.is_some() => 128,
@@ -676,10 +673,6 @@ impl Kernel {
             return 0;
         }
         let dev = self.cur.and_then(|ci| self.path_dev(ci, r.d[0]));
-        // Observed (six opens of the video and five of the audio half on each board)
-        if let Some(&Dev::Movie(audio)) = dev {
-            return if audio { 15 } else { 26 };
-        }
         // 2 to 6 lines less than the shares of these
         if self.cart.is_some() {
             return match dev {
@@ -717,7 +710,6 @@ impl Kernel {
             // `func` is d1 at the call: a pointer read returns the position in d1
             // A status poll repeats every 9 lines with a cartridge on both boards, every 10 to 11 without.
             0x8D if func == 0x59 => if self.cart.is_some() { 7 } else { 8 },
-            0x8D | 0x8E if self.film().is_some() && matches!(func, 0x100..=0x13A) => self.film_lines(func, r),
             0x8D | 0x8E => match r.d[1] & 0xFFFF {
                 // Pointer SetStt calls
                 // 6 to 7 lines, 5 and 7
@@ -1112,7 +1104,6 @@ impl Kernel {
         self.run_map_out(h);
         self.run_alarms(h);
         self.run_irqs(h);
-        self.run_film(h);
         self.run_sig_due(h);
         self.run_interlace(h);
         let now = h.cycles();
@@ -1249,16 +1240,6 @@ impl Kernel {
 
     fn sys_runs(&self) -> bool {
         self.cur.is_some_and(|c| c != crate::sysstate::SYS_PID && self.procs[c].as_ref().is_some_and(|p| p.sysnum && p.state == State::Ready))
-    }
-
-    // Lines of an interrupt routine: from the running program, or from the call it lands in.
-    pub(crate) fn interrupt_lines(&mut self, h: &mut dyn Host, lines: u64) {
-        let cycles = lines * h.cycles_per_line() as u64;
-        if self.cur.is_none() {
-            self.extend_delays_cycles(cycles);
-        } else {
-            self.steal_cycles(h, cycles);
-        }
     }
 
     fn steal_cycles(&mut self, h: &mut dyn Host, cycles: u64) {
@@ -1708,9 +1689,6 @@ impl Kernel {
 
     // Closes one reference of a path and returns the file manager's blocks when it goes.
     pub fn close_path(&mut self, h: &mut dyn Host, pi: usize) {
-        if let Some(audio) = self.io.paths.get(pi).and_then(|p| p.as_ref()).filter(|p| p.refs == 1).and_then(|p| if let crate::io::Dev::Movie(a) = p.dev { Some(a) } else { None }) {
-            self.film_close(h, pi, audio);
-        }
         for (a, n) in self.io.close(h, pi) {
             self.mem.free(a, n);
         }
@@ -1813,8 +1791,6 @@ impl Kernel {
             *refs = refs.saturating_sub(1);
             tenths += match p.dev {
                 Dev::Guest(_) => 0,
-                // 95 and 139 lines at the end of a process
-                Dev::Movie(audio) => if audio { 950 } else { 1390 },
                 _ if *refs > 0 => 55,
                 Dev::Vid => 760,
                 Dev::Cd { .. } | Dev::CdRaw { .. } => 600,
@@ -2466,9 +2442,7 @@ impl Kernel {
         let found = self.dir.find(leaf);
         let passed = found.unwrap_or(self.dir.entries.len());
         let letters: usize = self.dir.entries[..passed].iter().map(|e| e.hdr.name.bytes().zip(leaf.bytes()).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count()).sum();
-        // The modules of the cartridge's ROM, which are not here, take 13 to 16 lines of the walk
-        let absent = if self.film().is_some() { 1450 } else { 0 };
-        (found.is_some(), (passed * 80 + letters * 15) as u32 + absent)
+        (found.is_some(), (passed * 80 + letters * 15) as u32)
     }
 
     // A search with a cartridge takes 0.8 line per module passed, 0.15 per letter the names share and 6 more when it finds the module, on top of 53 lines on the 220 and 45 on the 490

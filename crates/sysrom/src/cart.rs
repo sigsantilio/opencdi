@@ -12,6 +12,9 @@ pub const ROM_END: u32 = 0xE8_0000;
 pub const RAM: u32 = 0xD0_0000;
 pub const RAM_END: u32 = 0xE0_0000;
 // The colour of the general cartridge RAM is assumed; no request depends on it.
+// Picture RAM and the border register of the video half, as OpenCDI src/dvc.rs has them
+const PICTURE_AREA: (u32, u32) = (0xE8_0000, 0xF0_0000);
+const V_BORDER: u32 = 0xE0_4066;
 pub const RAM_COLOR: u8 = 0x01;
 // The cartridge's own sysgo forks this program and waits for it before the shell starts.
 pub const CONFIG: &str = "fmvconf";
@@ -30,8 +33,6 @@ pub struct Cart {
     pub irq_stack: Option<(u32, u32)>,
     // The memory-area list the configuration program edits: its block and the anchor.
     pub area: Option<(u32, u32)>,
-    // The built-in drivers, when the cartridge has no ROM image.
-    pub film: Option<crate::film::Film>,
 }
 
 impl Kernel {
@@ -82,29 +83,13 @@ impl Kernel {
         n
     }
 
-    // A cartridge whose RAM answers but whose ROM holds no module: its drivers come from film.rs and its two banks are entered here.
-    pub fn fit_film(&mut self, h: &mut dyn Host) -> bool {
-        let seen = [0x5AA5, 0xA55A].iter().all(|&v| {
-            h.write_u16(RAM, v);
-            h.read_u16(RAM) == v
-        });
-        if !seen || h.read_u16(ROM) == module::SYNC {
-            return false;
-        }
-        h.write_u16(RAM, 0);
-        self.mem.add_bank_first(Bank::new(RAM_COLOR, RAM, RAM_END));
-        self.cart = Some(Cart { film: Some(crate::film::Film::new()), ..Default::default() });
-        self.build_area_list(h);
-        self.add_picture_area(h);
-        true
-    }
-
     // For a cartridge without a configuration program that would enter its picture RAM.
     fn add_picture_area(&mut self, h: &mut dyn Host) {
         // the picture RAM is the second area; OpenCDI src/dvc.rs opens it after 64 register writes
-        crate::film::wake_chip(h);
-        let (lo, hi) = crate::film::PICTURE_AREA;
-        self.mem.add_bank(Bank::new(0x90, lo, hi));
+        for _ in 0..64 {
+            h.write_u16(V_BORDER, 0);
+        }
+        self.mem.add_bank(Bank::new(0x90, PICTURE_AREA.0, PICTURE_AREA.1));
     }
 
     // Runs the cartridge's configuration program before the application; true while it has not finished.

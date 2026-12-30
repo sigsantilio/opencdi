@@ -88,7 +88,7 @@ const OPT_SYSTEM: &CStr = c"opencdi_system_software";
 const SYSROM: bool = cfg!(feature = "sysrom");
 const OPTION_COUNT: usize = 13 + SYSROM as usize;
 // Stands for the cartridge without its ROM, with the built-in system software's drivers.
-const BUILTIN_DVC: &str = "(built-in cartridge drivers)";
+const BUILTIN_DVC: &str = "(generated cartridge ROM)";
 const NO_VALUE: retro_core_option_value = retro_core_option_value { value: std::ptr::null(), label: std::ptr::null() };
 
 const DPAD_SPEED_VALUES: [(&CStr, &CStr); 12] = [
@@ -552,7 +552,7 @@ fn read_cursor_config() -> input::CursorConfig {
 }
 
 // The IMPEG cartridge for the 490 board; only the known dump is fitted.
-fn find_impeg(dir: &Path, builtin: bool) -> Option<PathBuf> {
+fn find_impeg(dir: &Path, generated: bool) -> Option<PathBuf> {
     for p in candidates(dir, IMPEG_NAMES) {
         match Machine::read_dvc_for(&p, opencdi::bus::BoardKind::Mono4) {
             Ok((_, img)) if img.report.status == bios::Status::Ok => {
@@ -567,17 +567,17 @@ fn find_impeg(dir: &Path, builtin: bool) -> Option<PathBuf> {
     if !candidates(dir, DVC_NAMES).is_empty() && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         log(RETRO_LOG_WARN, "a VMPEG cartridge ROM is present but does not fit the CD-i 490; it needs impega.rom");
     }
-    if !builtin {
+    if !generated {
         log(RETRO_LOG_INFO, "no IMPEG cartridge ROM (impega.rom); Digital Video titles will ask for the cartridge");
     }
     None
 }
 
 // Checks cartridge candidates in order and logs each verdict; only a known VMPEG dump is fitted.
-fn find_dvc(dir: &Path, builtin: bool) -> Option<PathBuf> {
+fn find_dvc(dir: &Path, generated: bool) -> Option<PathBuf> {
     let candidates = candidates(dir, DVC_NAMES);
     if candidates.is_empty() {
-        if builtin {
+        if generated {
             return None;
         }
         log(RETRO_LOG_INFO, &format!("no DVC cartridge ROM in {} (looked for {}); Digital Video titles will ask for the cartridge", dir.display(), DVC_NAMES.join(", ")));
@@ -598,7 +598,7 @@ fn find_dvc(dir: &Path, builtin: bool) -> Option<PathBuf> {
             Err(e) => log(RETRO_LOG_WARN, &format!("DVC {}: {}", p.display(), e)),
         }
     }
-    if !builtin {
+    if !generated {
         show_message("No usable DVC cartridge ROM (vmpega.rom); Digital Video titles will not play");
     }
     None
@@ -642,7 +642,8 @@ fn boot(spec: &LoadSpec) -> Result<Machine, String> {
         System::Builtin(board) => boot_builtin(&mut m, *board)?,
     }
     if spec.dvc.as_deref() == Some(Path::new(BUILTIN_DVC)) {
-        m.fit_dvc_without_rom();
+        #[cfg(feature = "sysrom")]
+        m.fit_dvc_generated();
     } else if let Some(p) = &spec.dvc {
         let (_, img) = Machine::read_dvc_for(p, m.bus.board).map_err(|e| format!("cannot load DVC ROM {}: {}", p.display(), e))?;
         if img.report.status != bios::Status::Ok {
@@ -1157,17 +1158,17 @@ fn bios_is_mono4(bios: &Path) -> bool {
 // Resolves the load-time options (DVC cartridge, region) into a spec and boots it; used by load and reset.
 fn resolve_spec(dir: &Path, system: System, disc: Option<PathBuf>) -> Result<(LoadSpec, Machine, bool), String> {
     let mono4 = system.is_mono4();
-    let builtin = matches!(system, System::Builtin(_)) || cfg!(feature = "sysrom");
+    let generated = cfg!(feature = "sysrom");
     let dvc = if option_value(OPT_DVC).as_deref() == Some("off") {
         log(RETRO_LOG_INFO, "DVC cartridge off (core option)");
         None
     } else if mono4 {
-        find_impeg(dir, builtin)
+        find_impeg(dir, generated)
     } else {
-        find_dvc(dir, builtin)
+        find_dvc(dir, generated)
     };
-    let dvc = if dvc.is_none() && builtin && option_value(OPT_DVC).as_deref() != Some("off") {
-        log(RETRO_LOG_INFO, "no cartridge ROM fitted; using the built-in Digital Video cartridge drivers");
+    let dvc = if dvc.is_none() && generated && option_value(OPT_DVC).as_deref() != Some("off") {
+        log(RETRO_LOG_INFO, "no cartridge ROM file fitted; using the generated Digital Video cartridge ROM");
         Some(PathBuf::from(BUILTIN_DVC))
     } else {
         dvc

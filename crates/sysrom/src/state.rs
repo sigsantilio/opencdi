@@ -1,7 +1,5 @@
 // Savestate of the kernel: a versioned, deterministic byte image of everything the system software keeps on the host side.
 use crate::cart::Cart;
-use crate::film::{Feed, Film};
-use crate::movie::{Playing, Unit};
 use crate::gio::{GDev, GPath, Irq};
 use crate::ext::Ext;
 use crate::host::Regs;
@@ -191,11 +189,7 @@ st_struct!(TrapBind { entry, a6, block, answered });
 st_struct!(Nest { saved, then, prev, stack });
 st_struct!(SvcTables { sys, usr, hook_stack, a3, owner });
 st_struct!(Ext { owner, path, table, block });
-st_struct!(Cart { config, pid, deadline, gdevs, gpaths, irqs, irq_stack, area, film });
-st_struct!(Film { units, feeds, blocks, sync_module, ram, place, hold, timer_at, made });
-st_struct!(Feed { pos, clock, first, started, drained, fed, next });
-st_struct!(Unit { audio, table, play, owner, shown, on, triggers, last, status, signals });
-st_struct!(Playing { path, pid, map, data, size, offset, speed, sync, sync_offset, asy, paused, frozen });
+st_struct!(Cart { config, pid, deadline, gdevs, gpaths, irqs, irq_stack, area });
 st_struct!(GDev { desc, fm, drv, stat, entry });
 st_struct!(GPath { dev, block, image, io });
 st_struct!(Irq { vector, prio, entry, stat, port });
@@ -266,7 +260,6 @@ impl St for Dev {
             Dev::Vid => w.push(7),
             Dev::Kb => w.push(8),
             Dev::Guest(g) => (9u8, *g).put(w),
-            Dev::Movie(a) => (10u8, *a).put(w),
         }
     }
     fn get(r: &mut Reader) -> Result<Self, String> {
@@ -281,7 +274,6 @@ impl St for Dev {
             7 => Dev::Vid,
             8 => Dev::Kb,
             9 => Dev::Guest(St::get(r)?),
-            10 => Dev::Movie(St::get(r)?),
             _ => return Err("kernel state: bad device".into()),
         })
     }

@@ -2577,22 +2577,6 @@ fn the_disc_driver_s_alarm_lengthens_the_call_it_lands_in() {
     assert_eq!((after(0), after(1)), (18.0, 2.5));
 }
 
-// A title with the cartridge fitted without its ROM; the disc holds a file named like the audio device.
-fn started_with_film() -> (TestHost, Kernel) {
-    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[("ma", b"sound"), ("mv", b"film")]);
-    h.bus.dvc = vec![0; 0x20_0000];
-    assert!(k.fit_film(&mut h));
-    k.try_start(&mut h);
-    (h, k)
-}
-
-fn open_name(h: &mut TestHost, k: &mut Kernel, name: &str) -> Result<u32, u16> {
-    for (j, b) in name.bytes().chain([0]).enumerate() {
-        h.write_u8(0x7000 + j as u32, b);
-    }
-    sys(h, k, 0x84, [3, 0], [0x7000, 0, 0]).map(|r| r.d[0])
-}
-
 // A title opens both devices of the generated cartridge ROM and closes them; the ROM's own 68000 file manager and driver answer.
 #[test]
 fn the_generated_cartridge_rom_runs_on_this_system() {
@@ -2643,59 +2627,6 @@ ma        dc.b \"/ma\",0
         h.write_u8(0x7001, 1);
     }
     assert_eq!(seen, [(1, 1, 1), (2, 2, 2), (3, 1, 1), (4, 0, 0)]);
-}
-
-#[test]
-fn only_a_name_with_a_slash_opens_a_film_device() {
-    let (_, k) = started_with_film();
-    assert_eq!(["/mv", "/MA", "ma", "mv", "/cd/ma"].map(|n| k.film_name(n)), [Some(false), Some(true), None, None, None]);
-}
-
-#[test]
-fn no_film_device_without_a_cartridge() {
-    let (mut h, mut k) = started();
-    assert!(!k.fit_film(&mut h) && k.film_name("/mv").is_none());
-}
-
-#[test]
-fn both_halves_share_one_module_and_give_their_memory_back() {
-    let (mut h, mut k) = started_with_film();
-    let before = k.mem.total_free();
-    let v = open_name(&mut h, &mut k, "/mv").unwrap();
-    let a = open_name(&mut h, &mut k, "/ma").unwrap();
-    let i = k.dir.find("AVSYNC00").unwrap();
-    assert_eq!(k.dir.entries[i].links, 2);
-    for n in [v, a] {
-        sys(&mut h, &mut k, 0x8F, [n, 0], [0; 3]).unwrap();
-    }
-    assert!(k.dir.find("AVSYNC00").is_none());
-    assert_eq!(k.mem.total_free(), before);
-}
-
-// Green Book IX.4.4.4.5: the stream goes on during a freeze, a pause holds it.
-#[test]
-fn a_freeze_keeps_the_film_clock_running_and_a_pause_holds_it() {
-    let (mut h, mut k) = started_with_film();
-    let v = open_name(&mut h, &mut k, "/mv").unwrap();
-    let mut call = |h: &mut TestHost, k: &mut Kernel, set: u32, f: u16, d: [u32; 5], a1: u32| {
-        let mut r = Regs::default();
-        r.d[..2].copy_from_slice(&[v, f as u32]);
-        r.d[2..7].copy_from_slice(&d);
-        r.a[1] = a1;
-        assert!(matches!(k.call(h, k.cur.unwrap(), set as u16, &mut r), Out::Done), "{f:X}: {:X}", r.d[1]);
-        r.d[0]
-    };
-    h.write_u32(0x7100 + 6, 0x7100);
-    let map = call(&mut h, &mut k, 0x8D, 0x130, [1, 0, 0, 0, 0], 0) & 0xFFFF;
-    call(&mut h, &mut k, 0x8E, 0x10E, [map, 0, 0, 0, 0xFFFF], 0x7100);
-    for (stop, runs) in [(0x106, true), (0x10D, false)] {
-        k.film_test_clock(&h, 1000);
-        call(&mut h, &mut k, 0x8E, stop, [map, 0, 0, 0, 0], 0);
-        h.bus.cycles += 1_500_000;
-        call(&mut h, &mut k, 0x8E, 0x105, [map, 0, 0, 0, 0], 0);
-        let now = k.film_clock(&h, 0).unwrap();
-        assert_eq!(now > 1500, runs, "{stop:X}: {now}");
-    }
 }
 
 #[test]

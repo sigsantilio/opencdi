@@ -27,7 +27,7 @@ impl Kernel {
         for &(lo, hi) in &plain {
             self.mem.reserve(lo, hi);
         }
-        let cart = self.scan_cartridge(h) > 0 || self.fit_film(h);
+        let cart = self.scan_cartridge(h) > 0;
         self.clock = (crate::clock::read_rtc(h), crate::kernel::TIME_BEHIND_TICKS);
         if cart {
             let with = crate::layout::system_extents(h.mono4(), true).0;

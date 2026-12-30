@@ -49,6 +49,8 @@ const DT_DESC: u32 = 8;
 const DT_FMGR: u32 = 12;
 const DT_USRS: u32 = 16;
 const IRQ_STACK: u32 = 0x800;
+// lines of the search for the shared module that an open always holds
+const FIRST_SEARCH: u32 = 59;
 const CLOSE_TERM_LINES: u64 = 69;
 // The part of a call's time that passes before the cartridge's driver starts.
 const GUEST_ENTRY_LINES: u64 = 2;
@@ -421,9 +423,9 @@ impl Kernel {
         let cost = self.cost;
         // 0.5 to 1.1 lines more than whole ones; a window move takes whole lines
         let part = if matches!(op, FM_GETSTAT | FM_SETSTAT) && nest.saved.d[1] & 0xFFFF != 0x10C { h.cycles_per_line() as u64 * if nest.saved.d[1] & 0xFFFF == 0x120 { 9 } else { 7 } / 10 } else { 0 };
-        // the open that makes the drivers' shared module, as film_attach has it
+        // the open that makes the drivers' shared module
         let made = self.dir.find("AVSYNC00").is_some_and(|i| self.dir.entries[i].links == 1);
-        let first = if made { 4 * self.search_lines("AVSYNC00").saturating_sub(crate::film::FIRST_SEARCH + 6) as u64 } else { 0 };
+        let first = if made { 4 * self.search_lines("AVSYNC00").saturating_sub(FIRST_SEARCH + 6) as u64 } else { 0 };
         // Opening /mv takes 740 to 767 lines, the cartridge's own code 650 of them, /ma 326 to 415 with 99 of its own, a close 128 with 61.
         let lines = match op {
             // 22 to 24 lines
