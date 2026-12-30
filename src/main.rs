@@ -434,11 +434,30 @@ fn dvc_fits(p: &std::path::Path, board: BoardKind) -> bool {
 
 // Cartridge for the board: --dvc, the saved choice for that board, then the board's own file names.
 fn resolve_dvc(board: BoardKind, arg: Option<&std::path::Path>) -> Option<PathBuf> {
+    if arg == Some(std::path::Path::new("builtin")) {
+        return None;
+    }
     arg.map(PathBuf::from)
         .into_iter()
         .chain(opencdi::frontend::load_saved_dvc(board))
         .find(|p| dvc_fits(p, board))
         .or_else(|| find_dvc_rom(board))
+}
+
+#[cfg(not(feature = "sysrom"))]
+fn fit_builtin_dvc(_m: &mut Machine) -> bool {
+    false
+}
+
+// Without a cartridge ROM the built-in system software brings its own cartridge drivers; false on a system ROM image.
+#[cfg(feature = "sysrom")]
+fn fit_builtin_dvc(m: &mut Machine) -> bool {
+    if m.sysrom.is_none() {
+        return false;
+    }
+    m.fit_dvc_without_rom();
+    info!("Digital Video Cartridge fitted with the built-in drivers (no cartridge ROM)");
+    true
 }
 
 // Fits a cartridge ROM and logs the check verdict: refused images say so, unknown ones warn.
@@ -639,6 +658,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{}", USAGE);
         #[cfg(feature = "sysrom")]
         println!("  --sysrom                 Use the built-in system software (no BIOS file); needs a disc");
+        #[cfg(feature = "sysrom")]
+        println!("  --dvc builtin            With --sysrom: use the built-in cartridge drivers even when a cartridge ROM is found");
         return Ok(());
     }
     // --recent alone lists the recent disc images; --recent <n> boots number n
@@ -777,7 +798,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 info!("Loaded Digital Video Cartridge (DVC) ROM from {:?}", dvc_path);
                 resolved_dvc_path = Some(dvc_path);
             }
-        } else {
+        } else if !fit_builtin_dvc(&mut m) {
             info!("No DVC ROM for the {:?} board found: booting in Base CD-i mode (MPEG video disabled).", m.bus.board);
         }
     } else {
@@ -1520,6 +1541,8 @@ impl App {
                 if load_dvc_logged(&mut self.m, &dvc_p) {
                     self.dvc_path = Some(dvc_p);
                 }
+            } else {
+                fit_builtin_dvc(&mut self.m);
             }
         }
 
@@ -1827,6 +1850,9 @@ impl App {
                                         #[cfg(target_os = "windows")]
                                         gui::update_dvc_menu(true);
                                     }
+                                } else if fit_builtin_dvc(&mut self.m) {
+                                    #[cfg(target_os = "windows")]
+                                    gui::update_dvc_menu(true);
                                 }
                             }
 
@@ -2108,6 +2134,9 @@ impl App {
                                 #[cfg(target_os = "windows")]
                                 gui::update_dvc_menu(true);
                             }
+                        } else if fit_builtin_dvc(&mut self.m) {
+                            #[cfg(target_os = "windows")]
+                            gui::update_dvc_menu(true);
                         } else {
                             error!("Cannot enable DVC: no cartridge ROM for the {:?} board in dvc/, bios/, or root directory", self.m.bus.board);
                         }

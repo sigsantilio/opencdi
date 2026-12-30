@@ -66,6 +66,10 @@ impl Machine {
     }
 
     pub fn load_bios_image(&mut self, img: &BiosImage) {
+        #[cfg(feature = "sysrom")]
+        {
+            self.sysrom = None;
+        }
         self.bus.set_board(if img.report.board == Some(bios::Board::Mono4) { BoardKind::Mono4 } else { BoardKind::Mono1 });
         let rom = &mut self.bus.rom;
         let len = img.data.len().min(rom.len());
@@ -107,6 +111,12 @@ impl Machine {
     /// Fits a checked cartridge ROM.
     pub fn load_dvc_image(&mut self, img: &BiosImage) {
         self.bus.dvc.load_rom_bytes(&img.data);
+        self.bus.dvc.impeg = self.bus.board == BoardKind::Mono4;
+    }
+
+    /// Fits the cartridge without its ROM: the built-in system software brings the drivers.
+    pub fn fit_dvc_without_rom(&mut self) {
+        self.bus.dvc.load_rom_bytes(&[]);
         self.bus.dvc.impeg = self.bus.board == BoardKind::Mono4;
     }
 
