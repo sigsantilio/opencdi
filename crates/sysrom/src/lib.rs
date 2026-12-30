@@ -17,6 +17,7 @@ pub mod movie;
 pub mod nrf;
 pub mod play;
 pub mod state;
+pub mod rom;
 pub mod stubrom;
 pub mod sysstate;
 pub mod ucm;

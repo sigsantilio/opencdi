@@ -1,0 +1,45 @@
+* OS-9 (Technical Manual): system calls, path descriptor, device table, module header
+F_Fork    equ 3
+F_Wait    equ 4
+F_Chain   equ 5
+F_Exit    equ 6
+F_Send    equ 8
+F_Icpt    equ 9
+F_PrsNam  equ $10
+F_RTE     equ $1E
+F_DatMod  equ $25
+F_IRQ     equ $2A
+I_Open    equ $84
+I_GetStt  equ $8D
+I_Close   equ $8F
+E_BMODE   equ $CB
+E_MEMFUL  equ $CF
+E_UNKSVC  equ $D0
+E_DEVBSY  equ $FA
+E_ILLPRM  equ $600
+E_UNID    equ $604
+E_NOPLAY  equ $609
+E_ABORT   equ $60A
+M_EXEC    equ $30
+PD_PD     equ 0
+PD_DEV    equ 4
+PD_COUNT  equ 26
+PD_Signal equ 42
+PD_TYP    equ 131
+V_DRIV    equ 0
+V_STAT    equ 4
+* caller's registers behind a5
+R_D0      equ 0
+R_D1      equ 4
+R_D2      equ 8
+R_D3      equ 12
+R_D4      equ 16
+R_D5      equ 20
+R_D6      equ 24
+R_D7      equ 28
+R_A0      equ 32
+R_A1      equ 36
+R_A4      equ 48
+* calls from our file manager to our driver besides the title's own
+X_OPEN    equ $7F01
+X_CLOSE   equ $7F02
