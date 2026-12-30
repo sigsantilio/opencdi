@@ -1,5 +1,7 @@
 // Savestate of the kernel: a versioned, deterministic byte image of everything the system software keeps on the host side.
 use crate::cart::Cart;
+use crate::film::{Feed, Film};
+use crate::movie::{Playing, Unit};
 use crate::gio::{GDev, GPath, Irq};
 use crate::ext::Ext;
 use crate::host::Regs;
@@ -13,7 +15,7 @@ use crate::ucm::{Fct, Gc, Lct, MapOut, SoundMap, Ucm};
 use crate::volume::{DirEntry, Volume};
 use std::collections::{HashMap, VecDeque};
 
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 25;
 const MAGIC: &[u8; 4] = b"SYSK";
 
 pub struct Reader<'a> {
@@ -53,7 +55,7 @@ macro_rules! st_int {
         }
     )*};
 }
-st_int!(u8, u16, u32, u64, i32, i64);
+st_int!(u8, u16, u32, u64, i16, i32, i64);
 
 impl St for usize {
     fn put(&self, w: &mut Vec<u8>) { (*self as u64).put(w) }
@@ -165,7 +167,7 @@ macro_rules! st_struct {
 }
 
 st_struct!(Regs { d, a, pc, ccr, sup });
-st_struct!(Proc { pid, parent, state, regs, name, block, module, paths, icpt, mask, pending, frames, prio, nest, late, traps, sysnum });
+st_struct!(Proc { pid, parent, state, regs, name, block, module, paths, icpt, mask, pending, frames, prio, nest, late, sig_room, traps, sysnum, lib });
 st_struct!(Event { id, name, value, links, wait_inc, sig_inc });
 st_struct!(Alarm { id, pid, sig, due, period, routine });
 st_struct!(Bank { color, free, sys });
@@ -189,7 +191,11 @@ st_struct!(TrapBind { entry, a6, block, answered });
 st_struct!(Nest { saved, then, prev, stack });
 st_struct!(SvcTables { sys, usr, hook_stack, a3, owner });
 st_struct!(Ext { owner, path, table, block });
-st_struct!(Cart { config, pid, deadline, gdevs, gpaths, irqs, irq_stack, area });
+st_struct!(Cart { config, pid, deadline, gdevs, gpaths, irqs, irq_stack, area, film });
+st_struct!(Film { units, feeds, blocks, sync_module, ram, place, hold, timer_at, made });
+st_struct!(Feed { pos, clock, first, started, drained, fed, next });
+st_struct!(Unit { audio, table, play, owner, shown, on, triggers, last, status, signals });
+st_struct!(Playing { path, pid, map, data, size, offset, speed, sync, sync_offset, asy, paused, frozen });
 st_struct!(GDev { desc, fm, drv, stat, entry });
 st_struct!(GPath { dev, block, image, io });
 st_struct!(Irq { vector, prio, entry, stat, port });
@@ -260,6 +266,7 @@ impl St for Dev {
             Dev::Vid => w.push(7),
             Dev::Kb => w.push(8),
             Dev::Guest(g) => (9u8, *g).put(w),
+            Dev::Movie(a) => (10u8, *a).put(w),
         }
     }
     fn get(r: &mut Reader) -> Result<Self, String> {
@@ -274,6 +281,7 @@ impl St for Dev {
             7 => Dev::Vid,
             8 => Dev::Kb,
             9 => Dev::Guest(St::get(r)?),
+            10 => Dev::Movie(St::get(r)?),
             _ => return Err("kernel state: bad device".into()),
         })
     }
@@ -312,7 +320,7 @@ impl Kernel {
     // Host configuration (the debug log switch) is not part of the state and stays as it is on load.
     pub fn save_state(&self) -> Vec<u8> {
         let Kernel {
-            mem, dir, procs, cur, events, events_made, idle_pc, fault_logged, video_pending, video_due, video_at, video_hold, video_held, held_by, alarm_until, started, dirblock, globals, boot_tick, clock, io, ucm, plays, cdda, cost,
+            mem, dir, procs, cur, events, events_made, idle_pc, fault_logged, video_pending, video_due, late_wait, video_at, video_hold, video_held, held_by, alarm_until, disc_alarm, started, dirblock, globals, boot_tick, clock, io, ucm, plays, cdda, cost,
             start_after_cycles, debug: _, close_shared: _, dir_wait: _, extra_lines, pooled: _, srq_blocks, sysvars, returned, forking, pools, stubs, svc, alarms, slice_end, busy, ext, descs, alarm_runs, last_tick, stolen, cart,
         } = self;
         let mut w = Vec::new();
@@ -328,11 +336,13 @@ impl Kernel {
         fault_logged.put(&mut w);
         video_pending.put(&mut w);
         video_due.put(&mut w);
+        late_wait.put(&mut w);
         video_at.put(&mut w);
         video_hold.put(&mut w);
         video_held.put(&mut w);
         held_by.put(&mut w);
         alarm_until.put(&mut w);
+        disc_alarm.put(&mut w);
         started.put(&mut w);
         dirblock.put(&mut w);
         globals.put(&mut w);
@@ -385,11 +395,13 @@ impl Kernel {
             fault_logged: St::get(r)?,
             video_pending: St::get(r)?,
             video_due: St::get(r)?,
+            late_wait: St::get(r)?,
             video_at: St::get(r)?,
             video_hold: St::get(r)?,
             video_held: St::get(r)?,
             held_by: St::get(r)?,
             alarm_until: St::get(r)?,
+            disc_alarm: St::get(r)?,
             started: St::get(r)?,
             dirblock: St::get(r)?,
             globals: St::get(r)?,

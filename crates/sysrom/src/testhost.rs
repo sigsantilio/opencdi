@@ -19,6 +19,8 @@ pub struct Bus {
     pub ntsc: bool,
     // A cartridge interrupt on this vector stays pending until the byte at the address is non-zero.
     pub cart: Option<(u8, u32)>,
+    // Cartridge space from 0xD00000 as plain memory; empty without a cartridge.
+    pub dvc: Vec<u8>,
 }
 
 impl Bus {
@@ -28,6 +30,7 @@ impl Bus {
             0..=0x7_FFFF => Some(&mut self.a[ad as usize]),
             0x20_0000..=0x27_FFFF => Some(&mut self.b[(ad - 0x20_0000) as usize]),
             0x40_0000..=0x47_FFFF => Some(&mut self.rom[(ad - 0x40_0000) as usize]),
+            0xD0_0000..=0xEF_FFFF => self.dvc.get_mut((ad - 0xD0_0000) as usize),
             0x32_0000..=0x32_3FFF if ad & 1 == 0 => Some(&mut self.nvram[((ad - 0x32_0000) >> 1) as usize]),
             _ => None,
         }
@@ -84,7 +87,7 @@ impl TestHost {
             cycles: 0,
             video_irq: false,
             mono4: false, ntsc: false,
-            cart: None,
+            cart: None, dvc: Vec::new(),
         };
         Self { cpu, bus }
     }

@@ -75,6 +75,13 @@ impl Kernel {
         if h.mono4() { first.next_multiple_of(h.cycles_per_sector() as u64) } else { first }
     }
 
+    // Tenths of a line from the last Red Book sector to `at`.
+    pub(crate) fn music_lines(&self, h: &dyn Host, at: u64) -> Option<u64> {
+        let (c, cps) = (self.cdda.as_ref()?, h.cycles_per_sector() as u64);
+        let since = (at + 2 * cps).checked_sub(c.next_due)? % cps;
+        Some(since * 10 / h.cycles_per_line() as u64)
+    }
+
     pub fn run_cdda(&mut self, h: &mut dyn Host) {
         let Some(mut c) = self.cdda.take() else { return };
         let now = h.cycles();
@@ -142,6 +149,10 @@ impl Kernel {
         // SS_Abort on any CD path stops the play in progress on the drive, whatever path started it.
         if !self.plays.is_empty() {
             self.abort_play(h, ci, 0);
+            // The title's handler starts 19 to 24 lines after the call, 2 to 4 later than ours did
+            if self.cart.is_none() {
+                self.extra_lines += 3;
+            }
             Out::Done
         } else {
             // SS_Abort with no play in progress on the drive returns E$Abort.
@@ -221,7 +232,8 @@ impl Kernel {
                     (true, copied, _) => PLAY_SIG_LATENCY_LINES - if copied { 0 } else { SECTOR_COPY_LINES },
                 };
                 let due = now + (latency + more) * h.cycles_per_line() as u64;
-                self.ucm.sig_due.push((due, pid, s));
+                let room = self.queue_room(h, pid, due) * h.cycles_per_line() as u64;
+                self.ucm.sig_due.push((due + room, pid, s));
             }
         }
     }

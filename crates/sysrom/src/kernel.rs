@@ -27,8 +27,14 @@ const SYS_TICK_TENTHS: u64 = 25;
 // 2 to 2.3 lines more, 3 with the value above
 const SYS_TICK_TENTHS_CART: u64 = 18;
 const SYS_VIDEO_LINES: u64 = 9;
+// 6 to 15 lines more, median 7, once the title's own F$Event routine is installed, none on the 490
+const RAW_OPEN_HOOK_LINES: i32 = 7;
+// A clock tick between the display interrupt and the title's F$Event routine puts the routine off by 2 lines
+const HOOK_TICK_LINES: u64 = 2;
 // The title's F$Event routine starts at line 2 and the system process it interrupts goes on at 9 to 10
 const SYS_HOOK_LINES: u64 = 2;
+// The routine starts later
+const IDLE_HOOK_LINES: u64 = 6;
 const VIDEO_ISR_LINES: u64 = 13;
 const VIDEO_AGAIN_LINES: u64 = 6;
 // The display interrupt takes 8 lines from a program when no process waits for it; with a cartridge 3.9, on the 490 4.6
@@ -37,8 +43,10 @@ const VIDEO_IDLE_TENTHS_CART: u64 = 39;
 const VIDEO_IDLE_TENTHS_CART_490: u64 = 46;
 // The wait returns 8 to 9 lines after the video driver's F$Event
 const VIDEO_WAKE_LINES: u64 = 10;
-// With a title's own F$Event routine the wait returns at line 14 to 15 and a poll that the interrupt hits at 13 to 14; the routine takes 8 lines here, so it starts at 6 and the rest is spent after it
-const VIDEO_HOOK_LINES: u64 = 6;
+// The video driver's F$Event comes this long after its interrupt.
+const EVENT_SIGNAL_LINES: u64 = 3;
+// The driver's F$Event with the routine in it takes 11 lines when the routine wakes the title's process, 8 when none waits and 4 to 6 when the routine calls nothing
+const HOOK_WAKE_LINES: u32 = 4;
 // Nothing for a sector the play does not select, 6 to 7 lines for one that is played as sound or has no buffer, 16 for one that is copied; the same from calls and from the title's code
 const SECTOR_HEARD_TENTHS: u64 = 65;
 // 5.5 lines in the vertical blank, 13.7 with a signal
@@ -50,6 +58,8 @@ const VIDEO_CALL_LINES: u64 = 5;
 const VIDEO_SIGNAL_CALL_LINES: u64 = 7;
 // 17 to 18 lines more, 5 where no other process waits
 const VIDEO_CALL_WAKE_LINES: u64 = 10;
+const MUSIC_WAKE_LINES: u64 = 7;
+const DISPLAY_ROUTINE_LINES: u64 = 11;
 // 20 lines more, 22 in some, the tick included
 const ALARM_ROUTINE_CALL_LINES: u64 = 20;
 // 27 lines with a cartridge, the tick included
@@ -75,18 +85,25 @@ const GUEST_CALL_LINES_490: u64 = 19;
 const GUEST_HOLD_LINES: u64 = 5;
 const GUEST_HOLD_LINES_IDLE: u64 = 1;
 const GUEST_VIDEO_WINDOW: u64 = 14;
-// The title goes on 6 to 10 lines after its system process waits for an event again
-const SYS_WAIT_LINES: u64 = 5;
+// The program goes on 3.8 lines after the title's system process waits again
+const SYS_WAIT_TENTHS: u64 = 38;
+// 6 lines when it was in a call
+const SYS_WAIT_CALL_TENTHS: u64 = 60;
 // The title's call returns 4 lines after the process waits again, 6 with the value above
 const SYS_WAIT_LINES_CART: u64 = 3;
 // The title goes on 14 lines after the edge that ends its sleep on the 220, 13 on the 490 and with a cartridge
 const SLEEP_WAKE_LINES: u64 = 14;
 // The handler's first call comes 32 to 34 lines after the tick edge while the title waits, 29 to 34 while it computes; the handler's own first lines are 5
 const ALARM_LINES: u64 = 27;
+// An alarm with the wake-up signal ends F$Wait 5 lines sooner
+const ALARM_WAKE_LINES: u64 = 22;
 // The stack frame of a signal handler, see push_signal_frame
 const SIGNAL_FRAME_BYTES: u32 = 72;
 const SIGNAL_FRAME_WORD: u16 = 0x00F4;
 const ALARM_CALL_LINES: u64 = 18;
+// A send that makes a process's queue longer than it ever was takes 14 to 15 lines, not 4, with a cartridge 11 to 12
+const QUEUE_ROOM_LINES: u64 = 11;
+const QUEUE_ROOM_LINES_CART: u64 = 8;
 // The handler starts 4.4 lines sooner than in a waiting title
 const ALARM_COMPUTING_TENTHS: u64 = 226;
 // The parent goes on this long after the child's F$Exit, plus the time of each path the child still holds (exit_path_lines) and of its memory blocks (EXIT_BLOCK_TENTHS)
@@ -102,6 +119,9 @@ const EXIT_CART_LINES: u32 = 142;
 pub(crate) const EXIT_MARK: u32 = 0x4558_4954;
 // A refused SetStat 0x100 or 0x11E on a cartridge path takes 6 lines, the cartridge's own code 1 of them
 pub const GUEST_CALL_LINES: u64 = 4;
+// The poll takes 18 lines more on the 220 and 20 on the 490, with a cartridge 16 and 18, the tick included
+const DISC_ALARM_TICKS: u64 = 500;
+const DISC_ALARM_TENTHS: [u64; 4] = [155, 175, 142, 162];
 // Cycles from power-on to the start of the tick counter, 220 and 490, then both with a cartridge; the bounds are 0.2 to 0.5 lines apart
 const TICK_START: [u64; 4] = [11_906_688, 11_890_464, 49_642_464, 49_940_064];
 // the same without a cartridge on NTSC; with one the PAL value is used
@@ -161,8 +181,12 @@ pub struct Proc {
     pub nest: Vec<crate::sysstate::Nest>,
     // Cycles from the end of its last call's time to the raster line it went on at.
     pub late: i64,
+    // The most signals that ever waited for it at once, see queue_room.
+    pub sig_room: usize,
     pub traps: [Option<crate::sysstate::TrapBind>; 16],
     pub sysnum: bool,
+    // A library call that waits for a cartridge's driver: function, position it asked for, registers at the call.
+    pub lib: Option<(u16, (u32, Regs))>,
 }
 
 impl Proc {
@@ -214,6 +238,8 @@ pub struct Kernel {
     pub fault_logged: bool,
     pub video_pending: bool,
     pub video_due: Option<u64>,
+    // Process whose `line_event` wait began after the driver's signal and before its effect here: the signal does not end it.
+    pub late_wait: Option<u16>,
     // Start of the last display interrupt, end of its hold on the cartridge's, and the title it stopped.
     pub(crate) video_at: u64,
     pub(crate) video_hold: u64,
@@ -222,6 +248,8 @@ pub struct Kernel {
     pub(crate) held_by: Option<usize>,
     // End of the time that the last alarm routine takes from a call.
     pub(crate) alarm_until: u64,
+    // Tick count, modulo its period, at which the disc driver's cyclic alarm runs
+    pub(crate) disc_alarm: u64,
     pub started: bool,
     pub dirblock: (u32, u32),
     pub globals: u32,
@@ -308,11 +336,13 @@ impl Kernel {
             fault_logged: false,
             video_pending: false,
             video_due: None,
+            late_wait: None,
             video_at: 0,
             video_hold: 0,
             video_held: None,
             held_by: None,
             alarm_until: 0,
+            disc_alarm: 0,
             started: false,
             dirblock: (0, 0),
             globals: 0,
@@ -437,15 +467,18 @@ impl Kernel {
                     }
                 }
                 let p = self.procs[ci].as_ref().unwrap();
-                let lines = match p.state {
-                    State::Event { .. } if p.sysnum && ci != crate::sysstate::SYS_PID => if self.cart.is_some() { SYS_WAIT_LINES_CART } else { SYS_WAIT_LINES },
+                let tenths = match p.state {
+                    State::Event { .. } if p.sysnum && ci != crate::sysstate::SYS_PID => if self.cart.is_some() { SYS_WAIT_LINES_CART * 10 } else { SYS_WAIT_TENTHS },
                     // 5 to 6 lines before the child goes on
-                    State::Child => 5,
+                    State::Child => 50,
                     _ => 0,
                 };
-                if self.cost && lines > 0 {
-                    let (now, add) = (h.cycles(), lines * h.cycles_per_line() as u64);
+                if self.cost && tenths > 0 {
+                    let (now, line) = (h.cycles(), h.cycles_per_line() as u64);
+                    let own = tenths == SYS_WAIT_TENTHS;
                     for q in self.procs.iter_mut().flatten().filter(|q| !q.sysnum) {
+                        let in_call = own && h.read_u16(q.regs.pc.wrapping_sub(4)) & 0xFFF0 == 0x4E40;
+                        let add = if in_call { SYS_WAIT_CALL_TENTHS } else { tenths } * line / 10;
                         match &mut q.state {
                             State::Ready => q.state = State::Delay(now + add),
                             State::Delay(t) => *t = now.max(*t) + add,
@@ -460,11 +493,12 @@ impl Kernel {
         let map490 = (call, func, r.d[2] & 0xFFFF) == (0x8E, 0x3B, 0) && h.mono4() && self.cart.is_some();
         let lines = match self.cost {
             true if map490 => (32 + r.d[4].min(0x400) * 141 / 100).max(58) + std::mem::take(&mut self.extra_lines),
-            true => self.cost_lines(call, func, &r) + std::mem::take(&mut self.extra_lines) - match call {
+            true => (self.cost_lines(call, func, &r) + std::mem::take(&mut self.extra_lines)).saturating_add_signed(-match call {
                 0x84 if h.mono4() => self.open_saving_490(&r),
                 0x1D if h.mono4() => 8,
+                0x84 if self.cart.is_none() && self.raw_open_with_hook(h, ci, &r) => -RAW_OPEN_HOOK_LINES,
                 _ => 0,
-            },
+            }),
             false => 0,
         };
         let p = self.procs[ci].as_mut().unwrap();
@@ -511,21 +545,22 @@ impl Kernel {
             // 0.32 and 0.50 shorter than with 50
             return line * if h.mono4() { -90 } else { -56 } / 100;
         }
-        if h.scanline() < Self::blank_lines(h) {
-            // 7.9 to 9.4 lines there
-            return line * -17 / 10;
-        }
         // Calls end on whole lines here, so half of the polls take one line more; the choice depends only on the line count, runs stay repeatable
         // 0.05 to 0.23 lines shorter than with half of them; the 490 has the half
-        line * if h.mono4() { 41 } else { 37 } / 100
+        // 0.17 to 0.28 lines more on an NTSC player, the PAL ones agree to 0.05
+        let picture = if h.mono4() { 41 } else if h.pal() { 37 } else { 62 };
+        // 2.1 lines less inside the vertical blank, in proportion for a poll of 9 lines partly in it
+        let (blank, at, all) = (Self::blank_lines(h) as i64, h.scanline() as i64, h.lines_per_field() as i64);
+        let inside = if at < blank { (blank - at).min(9) } else { (at + 9 - all).max(0) };
+        line * (picture - 210 * inside / 9) / 100
     }
 
     // DC_WrLI 11.8 with a cartridge and 14.7 without, 8.5 past the last line, DC_LLnk 11.7, F$SRqCMem 13.6, F$SetSys 4.3 with a cartridge; calls end on whole lines here, so that share takes one more
     pub(crate) fn part_line_tenths(&self, mono4: bool, call: u16, r: &Regs) -> u32 {
         let cart = self.cart.is_some();
         match (call, r.d[1] & 0xFFFF, r.d[2] & 0xFFFF) {
-            // 0.7 lines more than with 5; the 220 agrees with 5
-            (0x8E, 0x56, 0x0A) if cart && mono4 => 12,
+            // 0.2 lines more than with 5; the 220 agrees with 5
+            (0x8E, 0x56, 0x0A) if cart && mono4 => 7,
             (0x8E, 0x56, 0x0A) => if cart { 5 } else { 3 },
             // 0.3 to 0.5 lines more than without
             (0x8E, 0x56, 0x04) if cart => 4,
@@ -562,7 +597,7 @@ impl Kernel {
     }
 
     // An interrupt's time from a program ends on a whole line: the tenths become a line more in that share of the cases.
-    fn whole_lines(h: &dyn Host, tenths: u64) -> u64 {
+    pub(crate) fn whole_lines(h: &dyn Host, tenths: u64) -> u64 {
         tenths / 10 + (Self::line_mix(h) as u64 * 10 < tenths % 10 * 256) as u64
     }
 
@@ -603,6 +638,11 @@ impl Kernel {
         }
     }
 
+    // True for an open of the raw disc while the title's own F$Event routine is installed.
+    fn raw_open_with_hook(&mut self, h: &mut dyn Host, ci: usize, r: &Regs) -> bool {
+        r.ccr & 1 == 0 && matches!(self.path_dev(ci, r.d[0]), Some(Dev::CdRaw { .. })) && self.has_hook(h)
+    }
+
     // Open times by device; with a cartridge every device takes 0.86 of them
     pub(crate) fn open_lines(&self, r: &Regs) -> u32 {
         let Some(ci) = self.cur else { return 176 };
@@ -610,6 +650,9 @@ impl Kernel {
         if r.ccr & 1 != 0 {
             // 162
             return if self.cart.is_some() { 162 } else { 185 };
+        }
+        if let Some(&Dev::Movie(audio)) = self.path_dev(ci, r.d[0]) {
+            return self.film_open_lines(audio);
         }
         let lines = match self.path_dev(ci, r.d[0]) {
             // 5 to 7 lines less than a file in it; an open by a bare name takes 4 to 5 lines less than by a full one (io.rs)
@@ -619,7 +662,8 @@ impl Kernel {
             Some(Dev::Ap) => 133,
             Some(Dev::CdRaw { .. }) => 160,
             Some(Dev::Ptr) => 162,
-            Some(Dev::Vid) => 245,
+            // 243 to 248 lines from call to return
+            Some(Dev::Vid) => if self.cart.is_some() { 245 } else { 242 },
             Some(Dev::Kb) => 267,
             _ => 176,
         };
@@ -627,11 +671,15 @@ impl Kernel {
     }
 
     // Files on the disc take 164 lines there, the raw disc 152 and the audio device 120, the other devices as long as on the 220
-    pub(crate) fn open_saving_490(&self, r: &Regs) -> u32 {
+    pub(crate) fn open_saving_490(&self, r: &Regs) -> i32 {
         if r.ccr & 1 != 0 {
             return 0;
         }
         let dev = self.cur.and_then(|ci| self.path_dev(ci, r.d[0]));
+        // Observed (six opens of the video and five of the audio half on each board)
+        if let Some(&Dev::Movie(audio)) = dev {
+            return if audio { 15 } else { 26 };
+        }
         // 2 to 6 lines less than the shares of these
         if self.cart.is_some() {
             return match dev {
@@ -647,8 +695,9 @@ impl Kernel {
             Some(Dev::Cd { .. }) => 12,
             Some(Dev::CdRaw { .. }) => 8,
             Some(Dev::Ap) => 13,
-            // Opens of the display and the pointer on the 490
-            Some(Dev::Vid) => 18,
+            // The first display path takes 249 to 256 lines, it also starts the pointer driver; with the display open already 223 to 227
+            Some(Dev::Vid) => if self.io.display_paths() > 1 { 18 } else { -6 },
+            // Observed (two opens of the pointer on the 490 against the same ones on the 220)
             Some(Dev::Ptr) => 24,
             _ => 0,
         }
@@ -668,6 +717,7 @@ impl Kernel {
             // `func` is d1 at the call: a pointer read returns the position in d1
             // A status poll repeats every 9 lines with a cartridge on both boards, every 10 to 11 without.
             0x8D if func == 0x59 => if self.cart.is_some() { 7 } else { 8 },
+            0x8D | 0x8E if self.film().is_some() && matches!(func, 0x100..=0x13A) => self.film_lines(func, r),
             0x8D | 0x8E => match r.d[1] & 0xFFFF {
                 // Pointer SetStt calls
                 // 6 to 7 lines, 5 and 7
@@ -692,7 +742,9 @@ impl Kernel {
                     0x12 | 0x0E => 8,
                     // 10 lines with a cartridge
                     0x0D if cart => 9,
-                    0x0B => 16,
+                    // 8 and 14 lines for functions 9 and 0x0B with a cartridge
+                    0x0B => if cart { 14 } else { 16 },
+                    0x09 if cart => 7,
                     // 12 lines for a table no plane shows, 9 with a cartridge; a shown one takes more (ucm.rs)
                     0x0C => if cart { 8 } else { 11 },
                     // 2 lines less with a cartridge
@@ -701,7 +753,7 @@ impl Kernel {
                     0x13 => 9,
                     // DC_WrFI 11 lines, DC_WrLI 13, sub 0x11 9
                     // 9 lines from call to call for 0x04
-                    0x04 => if cart { 8 } else { 10 },
+                    0x04 => if cart { 7 } else { 10 },
                     0x0A => if cart { 10 } else { 13 },
                     0x11 => if cart { 6 } else { 8 },
                     // 14 lines for one word, 34 for 144, 37 for 160, 44 to 48 for 240
@@ -728,7 +780,7 @@ impl Kernel {
                 // 5.5 lines from call to call
                 0x05 => if cart { 5 } else { 6 },
                 // SetStt 0x32 takes 41 to 43 lines
-                0x32 if call == 0x8E => 31,
+                0x32 if call == 0x8E => 39,
                 // GetStt 0x43 takes 19 to 24 lines
                 0x43 if call == 0x8D => if cart { 18 } else { 21 },
                 // SetStt 0x36 takes 226 to 230 lines
@@ -738,13 +790,15 @@ impl Kernel {
                 // 17 to 18 lines with no play to end, 28 to 29 with one, 11 for a path that takes none; 9 with a cartridge
                 0x31 => if cart { 10 } else { 17 },
                 0x060A if func == 0x31 && !cart => 10,
-                0x51 => 7,
+                // 6 lines with a cartridge
+                0x51 => if cart { 5 } else { 7 },
                 // 9.7 lines from call to call
-                0x52 if call == 0x8E => 9,
+                // 7 lines with a cartridge
+                0x52 if call == 0x8E => if cart { 6 } else { 9 },
                 // 8.5 lines per 0x3D and 14.5 per 0x2D with a cartridge
                 0x3D if cart && call == 0x8E => 7,
                 // 12 to 14 lines
-                0x2D => if cart { 13 } else { 15 },
+                0x2D => if cart { 11 } else { 15 },
                 _ => 8,
             },
             // 3.8 and 4.1 lines with a cartridge
@@ -756,7 +810,8 @@ impl Kernel {
             // About 1 line more than 3
             0x53 if !r.sup && matches!(func & 0x7FFF, 4 | 6 | 8) => 4,
             0x53 => 3,
-            0x56 => 26,
+            // 29 to 31 lines from a title, in system state 16 to 20 to set an alarm and 10 to 12 to delete one
+            0x56 => match (r.sup, func) { (false, _) => 28, (true, 0) => 10, _ => 17 },
             0x27 if cart => 2,
             0x57 | 0x08 | 0x27 | 0x15 | 0x82 => 3,
             0x09 => 4,
@@ -783,7 +838,8 @@ impl Kernel {
             // Median 45, with a cartridge 35
             0x8F => if cart { 34 } else { 44 },
             // 193 to 197 lines on the 490, 216 to 221 on the 220 (io.rs adds the difference)
-            0x86 => 192,
+            // 33 lines less with a cartridge, 176 to 183 on the 220
+            0x86 => if cart { 155 } else { 192 },
             0x25 => 25,
             // the rest of a line read's time is in io_read; at the end of the file it takes 7 to 10 lines
             0x8B => 6,
@@ -798,6 +854,8 @@ impl Kernel {
             0x02 => if cart { 7 } else { 14 },
             // 97 lines with a cartridge and 107 without, 25 for a detach
             0x80 => if cart { 66 } else { 106 },
+            // 20 to 25 lines from call to call, 28 with 24
+            0x81 if cart => 20,
             0x81 => 24,
             // 43 lines for 0x800 bytes, 17 to 18 for 0x400 with a cartridge
             0x18 if cart => 1 + (r.d[1] & 0xFFFF).min(0x800) * 15 / 1000,
@@ -853,7 +911,10 @@ impl Kernel {
         if let Some(i) = next {
             self.stolen = None;
             self.cur = Some(i);
-            self.slice_end = self.tick(h) + SLICE_TICKS;
+            // A call's return does not start a new time slice
+            if self.busy != Some(i) {
+                self.slice_end = self.tick(h) + SLICE_TICKS;
+            }
             let regs = self.procs[i].as_ref().unwrap().regs;
             load_regs(h, &regs);
             self.try_deliver(h, i);
@@ -1051,6 +1112,7 @@ impl Kernel {
         self.run_map_out(h);
         self.run_alarms(h);
         self.run_irqs(h);
+        self.run_film(h);
         self.run_sig_due(h);
         self.run_interlace(h);
         let now = h.cycles();
@@ -1122,22 +1184,30 @@ impl Kernel {
     fn charge_interrupts(&mut self, h: &mut dyn Host, tick: u64) {
         let tenths = match () {
             _ if tick == self.last_tick => 0,
-            _ if self.sys_runs() => self.sys_tick_tenths(),
+            _ if self.sys_runs() || self.cart.is_none() && !self.alarm_runs && self.cur == Some(crate::sysstate::SYS_PID) => self.sys_tick_tenths(),
             _ if self.cart.is_some() => Self::whole_lines(h, TICK_ISR_TENTHS_CART) * 10,
             _ if !h.mono4() && h.scanline() + 4 <= Self::blank_lines(h) => Self::whole_lines(h, TICK_ISR_BLANK_TENTHS) * 10,
             _ => Self::whole_lines(h, TICK_ISR_TENTHS) * 10,
         };
-        self.last_tick = tick;
         let line = h.cycles_per_line() as u64;
-        self.steal_cycles(h, tenths * line / 10);
+        // The tick's time was measured with the alarm's in it, so its mean comes off each tick; the cartridge's was measured without
+        let new_tick = tick != self.last_tick;
+        let alarm = if new_tick { self.disc_alarm_tenths(h, tick) } else { 0 };
+        let mean = if new_tick && !self.sys_runs() && self.cart.is_none() { self.disc_alarm_run(h) * line / 10 / DISC_ALARM_TICKS } else { 0 };
+        self.last_tick = tick;
+        self.steal_cycles(h, ((tenths + alarm) * line / 10).saturating_sub(mean));
     }
 
     // The clock interrupt lengthens a call it lands in; the costs of long calls (loads, disc reads) include their ticks.
-    fn tick_in_call(&mut self, h: &mut dyn Host) {
+    pub(crate) fn tick_in_call(&mut self, h: &mut dyn Host) {
+        if self.cost && self.video_due.is_some() && self.has_hook(h) && self.hook_wakes() {
+            self.video_due = self.video_due.map(|d| d + HOOK_TICK_LINES * h.cycles_per_line() as u64);
+        }
         if self.cur.is_some() || !self.cost {
             return;
         }
-        let (add, last) = (self.sys_tick_tenths() * h.cycles_per_line() as u64 / 10, h.cycles() + TICK_CYCLES);
+        let alarm = self.disc_alarm_tenths(h, self.tick_count(h));
+        let (add, last) = ((self.sys_tick_tenths() + alarm) * h.cycles_per_line() as u64 / 10, h.cycles() + TICK_CYCLES);
         for p in self.procs.iter_mut().flatten() {
             if let State::Delay(t) = &mut p.state {
                 if *t < last {
@@ -1145,6 +1215,26 @@ impl Kernel {
                 }
             }
         }
+    }
+
+    // The run of the disc driver's cyclic alarm, on top of the tick it starts at.
+    fn disc_alarm_tenths(&self, h: &dyn Host, tick: u64) -> u64 {
+        if tick % DISC_ALARM_TICKS == self.disc_alarm {
+            self.disc_alarm_run(h)
+        } else {
+            0
+        }
+    }
+
+    fn disc_alarm_run(&self, h: &dyn Host) -> u64 {
+        DISC_ALARM_TENTHS[h.mono4() as usize + 2 * self.cart.is_some() as usize]
+    }
+
+    // A disc driver started again sets the alarm anew
+    pub(crate) fn restart_disc_alarm(&mut self, h: &dyn Host) {
+        let lines = if self.cart.is_some() { 130 } else { 160 };
+        let set = h.cycles() + lines * h.cycles_per_line() as u64;
+        self.disc_alarm = set.saturating_sub(self.boot_tick) / Self::tick_cycles(h) % DISC_ALARM_TICKS;
     }
 
     fn sys_tick_tenths(&self) -> u64 {
@@ -1159,6 +1249,16 @@ impl Kernel {
 
     fn sys_runs(&self) -> bool {
         self.cur.is_some_and(|c| c != crate::sysstate::SYS_PID && self.procs[c].as_ref().is_some_and(|p| p.sysnum && p.state == State::Ready))
+    }
+
+    // Lines of an interrupt routine: from the running program, or from the call it lands in.
+    pub(crate) fn interrupt_lines(&mut self, h: &mut dyn Host, lines: u64) {
+        let cycles = lines * h.cycles_per_line() as u64;
+        if self.cur.is_none() {
+            self.extend_delays_cycles(cycles);
+        } else {
+            self.steal_cycles(h, cycles);
+        }
     }
 
     fn steal_cycles(&mut self, h: &mut dyn Host, cycles: u64) {
@@ -1250,6 +1350,38 @@ impl Kernel {
         }
     }
 
+    // The lines a send takes more because the process's queue gets longer than it ever was, with `on_way` signals sent and not yet queued.
+    fn deeper_queue(&mut self, pid: u16, on_way: usize) -> u64 {
+        let lines = if self.cart.is_some() { QUEUE_ROOM_LINES_CART } else { QUEUE_ROOM_LINES };
+        let Some(p) = self.procs.get_mut(pid as usize).and_then(|p| p.as_mut()).filter(|p| p.icpt.is_some()) else { return 0 };
+        let depth = p.pending.len() + on_way + 1;
+        if depth <= p.sig_room {
+            return 0;
+        }
+        p.sig_room = depth;
+        if self.cost { lines } else { 0 }
+    }
+
+    // The same for a driver's send, taken from the running program; the process's other signals on the way wait for the end of the interrupt as well.
+    pub(crate) fn queue_room(&mut self, h: &mut dyn Host, pid: u16, due: u64) -> u64 {
+        let line = h.cycles_per_line() as u64;
+        let near = |d: &(u64, u16, u16)| d.1 == pid && d.0.abs_diff(due) < crate::ucm::SIG_LATENCY_LINES * line;
+        let on_way = self.ucm.sig_due.iter().filter(|d| near(d)).count();
+        let lines = self.deeper_queue(pid, on_way);
+        if lines == 0 {
+            return 0;
+        }
+        for d in self.ucm.sig_due.iter_mut().filter(|d| near(d)) {
+            d.0 += lines * line;
+        }
+        if self.cur.is_none() {
+            self.extend_delays_cycles(lines * line);
+        } else {
+            self.steal_cycles(h, lines * line);
+        }
+        lines
+    }
+
     fn extend_delays_cycles(&mut self, add: u64) {
         if !self.cost {
             return;
@@ -1265,8 +1397,8 @@ impl Kernel {
     pub fn sector_irq(&mut self, h: &mut dyn Host, kind: Sector, signals: usize) {
         let tenths = match kind {
             Sector::Copied => SECTOR_COPIED_TENTHS,
-            // 7.6 lines on the 220 and 9.6 on the 490 in the mean, whatever the sector interrupts
-            Sector::Music => if h.mono4() { 95 } else { 75 },
+            // 7.8 to 8.2 lines on the 220, 9.7 on the 490; with the sectors at the ROM image's lines 8.1 fits its gaps of 630 and 607 fields to 4 lines
+            Sector::Music => if h.mono4() { 97 } else { 81 },
             // Each sector interrupts there, also one of a channel the play does not select, 5.5 lines each
             Sector::Skipped | Sector::Heard if h.mono4() && self.cart.is_none() => SECTOR_HEARD_BLANK_TENTHS,
             Sector::Skipped if signals == 0 => 0,
@@ -1283,8 +1415,17 @@ impl Kernel {
             _ => 70,
         } + if h.mono4() { 0 } else { signals.saturating_sub(1) as u64 * 70 };
         // A signal that waits for the next tick is seen after a disc sector's interrupt as well, when that comes first
-        if let Some(pid) = self.cur.filter(|_| tenths > 0).and_then(|c| self.procs[c].as_ref()).map(|p| p.pid) {
+        // A Red Book sector while the display routine still runs lets no held wake through
+        let early = kind == Sector::Music && h.cycles() < self.video_at + DISPLAY_ROUTINE_LINES * h.cycles_per_line() as u64;
+        if let Some(pid) = self.cur.filter(|_| tenths > 0 && !early).and_then(|c| self.procs[c].as_ref()).map(|p| p.pid) {
             self.release_held_signal(h, pid);
+            // The title's system process runs 15 lines after the sector, 7 after its interrupt
+            if kind == Sector::Music && self.cart.is_none() && self.video_held.is_some() {
+                let due = h.cycles() + (MUSIC_WAKE_LINES * 10 + tenths) * h.cycles_per_line() as u64 / 10;
+                for p in self.procs.iter_mut().skip(crate::sysstate::SYS_PID + 1).flatten().filter(|p| p.sysnum && p.state == State::Ready) {
+                    p.state = State::Delay(due);
+                }
+            }
             self.video_held = self.video_held.filter(|_| self.cart.is_some());
         }
         // The part of the time that falls in the vertical blank is 0.76 of what it is in the picture, 0.85 for a sector without signal or copy
@@ -1297,6 +1438,10 @@ impl Kernel {
         let cycles = (tenths * 100 - saved) * h.cycles_per_line() as u64 / 1000;
         if self.cur.is_none() {
             self.extend_delays_cycles(cycles);
+            // A Red Book sector in the first lines of the display interrupt delays the title's routine as one just before it does
+            if let Some(due) = self.video_due.as_mut().filter(|_| kind == Sector::Music) {
+                *due += if h.mono4() { 80 } else { 60 } * h.cycles_per_line() as u64 / 10;
+            }
         } else if !blank && tenths == SECTOR_HEARD_TENTHS && self.cart.is_none() && !h.mono4() && !self.sys_runs() {
             let whole = Self::whole_lines(h, SECTOR_HEARD_TENTHS) * h.cycles_per_line() as u64;
             self.steal_cycles(h, whole);
@@ -1381,7 +1526,7 @@ impl Kernel {
             self.ucm.sig_due.extend(due.iter().map(|&(pid, sig)| {
                 let called = self.procs.get(pid as usize).and_then(|p| p.as_ref()).filter(in_call).is_some();
                 let computing = self.cur == Some(pid as usize);
-                (now + if called { ALARM_CALL_LINES * 10 } else if computing { ALARM_COMPUTING_TENTHS } else { ALARM_LINES * 10 } * line / 10, pid, sig)
+                (now + if called { ALARM_CALL_LINES * 10 } else if computing { ALARM_COMPUTING_TENTHS } else if sig == 1 { ALARM_WAKE_LINES * 10 } else { ALARM_LINES * 10 } * line / 10, pid, sig)
             }));
             if self.cur.is_none() {
                 return self.extend_calls_but_loads(h, ALARM_CALL_LINES);
@@ -1409,7 +1554,8 @@ impl Kernel {
     fn video_isr_time(&mut self, h: &mut dyn Host) {
         self.signal_in_display_wait(h);
         let hook = self.has_hook(h);
-        let idle = (!hook || self.cart.is_some()) && self.ucm.ssig.is_none() && !self.event_waited("line_event", 1);
+        let busy_hook = hook && self.hook_wakes();
+        let idle = !busy_hook && self.ucm.ssig.is_none() && !self.event_waited("line_event", 1);
         let isr = match (idle, self.cart.is_some()) {
             (false, _) => VIDEO_ISR_LINES,
             (true, false) => VIDEO_IDLE_LINES,
@@ -1417,15 +1563,24 @@ impl Kernel {
         };
         let due = h.cycles() + isr * h.cycles_per_line() as u64;
         let hold = if !self.cost { 0 } else if idle { GUEST_HOLD_LINES_IDLE } else { GUEST_HOLD_LINES };
-        (self.video_at, self.video_hold, self.video_held) = (h.cycles(), h.cycles() + hold * h.cycles_per_line() as u64, None);
+        (self.video_at, self.video_hold, self.video_held, self.late_wait) = (h.cycles(), h.cycles() + hold * h.cycles_per_line() as u64, None, None);
         let sys = self.cost && self.sys_runs();
-        self.video_due = Some(h.cycles() + if hook && sys { SYS_HOOK_LINES } else if hook { VIDEO_HOOK_LINES } else { VIDEO_WAKE_LINES } * h.cycles_per_line() as u64);
+        // A Red Book sector up to 11 lines before the display interrupt delays its routine, by 6 lines at most on the 220 and 8 on the 490
+        let music = match self.music_lines(h, h.cycles()).filter(|_| self.cost && hook) {
+            Some(s) if h.mono4() => 105u64.saturating_sub(s).min(80),
+            Some(s) => 110u64.saturating_sub(s).min(60),
+            None => 0,
+        };
+        self.video_due = Some(h.cycles() + (if hook && (sys || busy_hook) { SYS_HOOK_LINES } else if hook { IDLE_HOOK_LINES } else { VIDEO_WAKE_LINES } * 10 + music) * h.cycles_per_line() as u64 / 10);
+        // The title's routine waits for the end of a clock tick that began up to 2 lines before the display interrupt
+        let tick_left = (HOOK_TICK_LINES * h.cycles_per_line() as u64).saturating_sub(h.cycles().saturating_sub(self.boot_tick) % Self::tick_cycles(h));
+        self.video_due = self.video_due.map(|d| d + if self.cost && busy_hook { tick_left } else { 0 });
         // A tick just before the display interrupt is not a call; the program loses both times and no more
         if let Some(c) = self.stolen.filter(|_| self.cur.is_none()) {
             if let Some(State::Delay(t)) = self.procs[c].as_mut().filter(|p| !p.sysnum && !p.regs.sup).map(|p| &mut p.state) {
                 *t = (*t).max(h.cycles()) + isr * h.cycles_per_line() as u64;
                 self.busy = None;
-                self.video_held = Some(c);
+                self.video_held = Some(c).filter(|_| self.cart.is_some() || self.in_tick(h));
                 return;
             }
         }
@@ -1434,7 +1589,9 @@ impl Kernel {
             let wake = if self.cart.is_some() { 0 } else { VIDEO_CALL_WAKE_LINES };
             // 38 to 41 lines more in all, 4 less than each alone
             let shared = if self.cart.is_some() && h.cycles() < self.alarm_until { 4 } else { 0 };
-            self.extend_call(h, VIDEO_CALL_LINES - shared + if !hook && self.event_waited("line_event", 1) { wake } else { 0 });
+            // 8 lines more once the title has a system process
+            let own = if hook && self.cart.is_none() && self.procs.iter().enumerate().any(|(i, p)| i != crate::sysstate::SYS_PID && p.as_ref().is_some_and(|p| p.sysnum)) { 8 } else { 0 };
+            self.extend_call(h, VIDEO_CALL_LINES + own - shared + if !hook && self.event_waited("line_event", 1) { wake } else { 0 });
             // the woken process is ready before the call that held it back returns
             if self.cost && !hook && self.event_waited("line_event", 1) {
                 let out = self.video_due.unwrap_or(0);
@@ -1468,11 +1625,13 @@ impl Kernel {
             let p = self.procs[c].as_mut().unwrap();
             p.regs = live;
             p.state = State::Delay(p.pay_back(h.cycles(), due + signalled - h.cycles()));
+            // The wait returns at line 14, one later than without a cartridge, and the program loses half a line more
+            p.late -= if busy_hook && self.cart.is_some() { h.cycles_per_line() as i64 * 45 / 100 } else { 0 };
             // 0.87 lines more per field, by how often a title's loop misses a field
             p.late -= if early > 0 { h.cycles_per_line() as i64 * 7 / 8 } else { 0 };
             // the title was computing, not in a call: the woken process does not wait for it
             self.busy = None;
-            self.video_held = Some(c);
+            self.video_held = Some(c).filter(|_| self.cart.is_some() || self.in_tick(h));
             self.schedule(h);
         } else if sys {
             // The title's system process loses the interrupt's time as well, and keeps the CPU
@@ -1501,7 +1660,7 @@ impl Kernel {
             // the process that wakes runs before the interrupt's time is over, the running program still loses all of it
             self.extend_delays(h, VIDEO_ISR_LINES - VIDEO_WAKE_LINES);
         }
-        self.ucm_irq(h, if hook { VIDEO_HOOK_LINES } else { VIDEO_WAKE_LINES });
+        self.ucm_irq(h, if hook && self.hook_wakes() { SYS_HOOK_LINES } else if hook { IDLE_HOOK_LINES } else { VIDEO_WAKE_LINES });
         if woke && self.cur.is_none() {
             self.schedule(h);
         }
@@ -1520,7 +1679,8 @@ impl Kernel {
         // A signal already on its way to the process runs its handler first, the wait returns after it
         let armed = self.ucm.ssig.filter(|s| name == "line_event" && s.2 == 0).map(|s| (h.cycles() + (crate::ucm::SIG_LATENCY_LINES - VIDEO_WAKE_LINES) * h.cycles_per_line() as u64, s.0));
         let on_way: Vec<(u64, u16)> = self.ucm.sig_due.iter().map(|d| (d.0, d.1)).chain(armed).filter(|_| self.cost).collect();
-        for p in self.procs.iter_mut().flatten() {
+        let late = self.late_wait.take_if(|_| name == "line_event");
+        for p in self.procs.iter_mut().flatten().filter(|p| Some(p.pid) != late) {
             if let State::Event { id: wid, min, max } = p.state {
                 if wid == id && (min as i32) <= value && value <= max as i32 {
                     p.regs.d[1] = (p.regs.d[1] & 0xFFFF_0000) | (value as u32 & 0xFFFF);
@@ -1548,6 +1708,9 @@ impl Kernel {
 
     // Closes one reference of a path and returns the file manager's blocks when it goes.
     pub fn close_path(&mut self, h: &mut dyn Host, pi: usize) {
+        if let Some(audio) = self.io.paths.get(pi).and_then(|p| p.as_ref()).filter(|p| p.refs == 1).and_then(|p| if let crate::io::Dev::Movie(a) = p.dev { Some(a) } else { None }) {
+            self.film_close(h, pi, audio);
+        }
         for (a, n) in self.io.close(h, pi) {
             self.mem.free(a, n);
         }
@@ -1650,6 +1813,8 @@ impl Kernel {
             *refs = refs.saturating_sub(1);
             tenths += match p.dev {
                 Dev::Guest(_) => 0,
+                // 95 and 139 lines at the end of a process
+                Dev::Movie(audio) => if audio { 950 } else { 1390 },
                 _ if *refs > 0 => 55,
                 Dev::Vid => 760,
                 Dev::Cd { .. } | Dev::CdRaw { .. } => 600,
@@ -1669,7 +1834,10 @@ impl Kernel {
         let Some(p) = self.procs[i].as_mut() else { return };
         let parent = p.parent as usize;
         let (blk, md, paths) = (p.block, p.module, std::mem::take(&mut p.paths));
-        let lines = EXIT_LINES + self.srq_blocks.iter().filter(|b| b.0 == i).map(|b| if b.2 == 0x30 { EXIT_LIST_TENTHS } else { EXIT_BLOCK_TENTHS + b.2 as u64 / EXIT_BYTES_A_TENTH }).sum::<u64>() / 10 + self.exit_path_lines(h.mono4(), &paths) + std::mem::take(&mut self.extra_lines) as u64;
+        let rest = self.srq_blocks.iter().filter(|b| b.0 == i).map(|b| if b.2 == 0x30 { EXIT_LIST_TENTHS } else { EXIT_BLOCK_TENTHS + b.2 as u64 / EXIT_BYTES_A_TENTH }).sum::<u64>() / 10 + self.exit_path_lines(h.mono4(), &paths);
+        let guests = std::mem::take(&mut self.extra_lines) as u64;
+        // The closes and the memory take 0.7 of the time
+        let lines = EXIT_LINES + if self.cart.is_some() && guests == 0 { rest * 7 / 10 } else { rest } + guests;
         let Some(p) = self.procs[i].as_mut() else { return };
         p.state = State::Dead(status);
         p.pending.clear();
@@ -1793,7 +1961,9 @@ impl Kernel {
                 // A signal from the cartridge's interrupt routine lengthens the interrupted call
                 if ci == crate::sysstate::SYS_PID {
                     let lines = if self.after_video(h) { GUEST_CALL_LINES_VIDEO } else if h.mono4() { GUEST_CALL_LINES_490 } else { GUEST_CALL_LINES_220 };
-                    self.extend_delays(h, lines);
+                    let room = if r.d[1] as u16 > 1 { self.deeper_queue(r.d[0] as u16, 0) } else { 0 };
+                    self.extra_lines += room as u32;
+                    self.extend_delays(h, lines + room);
                 }
                 let (pid, sig) = (r.d[0] as u16, r.d[1] as u16);
                 if pid as usize == ci && sig > 1 {
@@ -2249,6 +2419,10 @@ impl Kernel {
                     self.events[i].value = self.events[i].value.wrapping_add(self.events[i].wait_inc);
                     return Out::Done;
                 }
+                // The signal is gone, they last until the next one; a system process that waits is often woken late here, not there
+                if e.name == "line_event" && !self.procs[ci].as_ref().is_some_and(|p| p.sysnum) && self.video_due.is_some() && h.cycles() >= self.video_at + EVENT_SIGNAL_LINES * h.cycles_per_line() as u64 {
+                    self.late_wait = self.procs[ci].as_ref().map(|p| p.pid);
+                }
                 Out::Block(State::Event { id: r.d[0], min, max })
             }
             6 => {
@@ -2260,17 +2434,20 @@ impl Kernel {
                 let Some(i) = self.events.iter().position(|e| e.id == r.d[0]) else { return Out::Err(E_EVNTID) };
                 let v = if func == 8 && self.events[i].sig_inc != 0 { self.events[i].sig_inc } else { r.d[2] as i32 };
                 let name = self.events[i].name.clone();
-                if func == 9 {
-                    self.pulse_event(h, &name, v);
+                let woke = if func == 9 {
+                    self.pulse_event(h, &name, v)
                 } else {
                     let before = self.events[i].value;
                     self.events[i].value = if func == 8 { before.wrapping_add(v) } else { v };
                     let val = self.events[i].value;
-                    self.pulse_event(h, &name, val);
                     if func == 8 {
                         // d1 is the event's value before the signal
                         r.d[1] = before as u32 & 0xFFFF;
                     }
+                    self.pulse_event(h, &name, val)
+                };
+                if woke && ci == crate::sysstate::SYS_PID && !self.alarm_runs && self.has_hook(h) {
+                    self.extra_lines += HOOK_WAKE_LINES + self.cart.is_some() as u32;
                 }
                 Out::Done
             }
@@ -2289,7 +2466,9 @@ impl Kernel {
         let found = self.dir.find(leaf);
         let passed = found.unwrap_or(self.dir.entries.len());
         let letters: usize = self.dir.entries[..passed].iter().map(|e| e.hdr.name.bytes().zip(leaf.bytes()).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count()).sum();
-        (found.is_some(), (passed * 80 + letters * 15) as u32)
+        // The modules of the cartridge's ROM, which are not here, take 13 to 16 lines of the walk
+        let absent = if self.film().is_some() { 1450 } else { 0 };
+        (found.is_some(), (passed * 80 + letters * 15) as u32 + absent)
     }
 
     // A search with a cartridge takes 0.8 line per module passed, 0.15 per letter the names share and 6 more when it finds the module, on top of 53 lines on the 220 and 45 on the 490
@@ -2348,7 +2527,9 @@ impl Kernel {
         let body = vec![0u8; r.d[0] as usize];
         // 117 to 135 lines plus 0.29 per byte; a name that exists already returns after 25; 2 lines more for each one made before
         let made = self.dir.entries.iter().filter(|e| e.block.is_some() && e.hdr.type_lang >> 8 == 4).count() as u32;
-        self.extra_lines += 100 + 2 * made + (r.d[0] as u64 * 29 / 100) as u32;
+        // 127 to 140 lines, 1.4 more for each one
+        let base = if self.cart.is_some() && !h.mono4() { 96 + made * 7 / 5 } else { 100 + 2 * made };
+        self.extra_lines += base + (r.d[0] as u64 * 29 / 100) as u32;
         // The name follows a header of 0x34 bytes
         let m = module::build_at(0x34, &name, 0x0400, r.d[1] as u16, 0, 0, 0, &body);
         let i = match self.load_modules(h, &m, 0) {
@@ -2484,7 +2665,17 @@ impl Kernel {
     pub(crate) fn load_lines(&self, data: &[u8], cart_ram: bool) -> u32 {
         let (bytes, mods) = Self::modules_in(data);
         let cheap = cart_ram || module::parse(data, false).is_ok_and(|hd| hd.type_lang >> 8 == 0x0E);
-        self.load_base() + (data.len() as u32).div_ceil(2048) * 208 + (bytes as u64 * if cheap { 136 } else { 159 } / 1000) as u32 + 100 * mods.saturating_sub(1)
+        self.load_base() + (data.len() as u32).div_ceil(2048) * 208 + (bytes as u64 * if cheap { 136 } else { 159 } / 1000) as u32 + Self::more_modules(mods)
+    }
+
+    // The second module takes 80 lines, 100 each with more
+    fn more_modules(mods: u32) -> u32 {
+        if mods == 2 { 80 } else { 100 * mods.saturating_sub(1) }
+    }
+
+    // The copy of a part of a sector takes 12 lines per 1,000 bytes, and after whole sectors it is a second drive read, 45 lines on the 220
+    fn part_lines(n: u32, mono4: bool) -> u32 {
+        n % 2048 * 12 / 1000 + if !mono4 && n > 2048 && n % 2048 != 0 { 45 } else { 0 }
     }
 
     fn sector_lines(h: &dyn Host, sectors: u32) -> u32 {
@@ -2552,7 +2743,7 @@ impl Kernel {
         let drive = drive - if h.mono4() && self.cart.is_some() { 6 * Self::modules_in(&data).1.saturating_sub(1) } else { 0 };
         // With the player's own disc driver a sector takes 30 lines more on its way to the cartridge RAM, and a load into a display plane 28 less
         let drive = drive + if cart_ram && own && !h.mono4() { sectors * 30 } else { 0 } - if self.cart.is_some() && !cart_ram && own && !h.mono4() { 28 } else { 0 };
-        self.extra_lines = self.load_lines(&data, cart_ram) + dir_lines + drive + if swapped { crate::io::DISC_TABLE_LINES } else { 0 };
+        self.extra_lines = self.load_lines(&data, cart_ram) + Self::part_lines(data.len() as u32, h.mono4()) + dir_lines + drive + if swapped { crate::io::DISC_TABLE_LINES } else { 0 };
         match res {
             Ok(i) => {
                 let e = &self.dir.entries[i];
@@ -2584,7 +2775,9 @@ impl Kernel {
         }
         // With the cartridge the same rate as F$Chain
         let rate = if self.cart.is_some() { CHAIN_BYTES_PER_LINE } else { FORK_BYTES_PER_LINE };
-        FORK_START_LINES + block as u64 / rate + bytes / FORK_DATA_BYTES_PER_LINE + pointers / FORK_POINTERS_PER_LINE
+        // The child starts 5 to 10 lines sooner on the 490
+        let start = if h.mono4() && self.cart.is_none() { FORK_START_LINES - 8 } else { FORK_START_LINES };
+        start + block as u64 / rate + bytes / FORK_DATA_BYTES_PER_LINE + pointers / FORK_POINTERS_PER_LINE
     }
 
     // Clearing 136 bytes a line with a cartridge and 104 without, initialized data 170 and 117
@@ -2697,8 +2890,10 @@ impl Kernel {
             prio,
             nest: Vec::new(),
             late: 0,
+            sig_room: 1,
             traps: [None; 16],
             sysnum: regs.sup,
+            lib: None,
         };
         if pid >= self.procs.len() {
             self.procs.resize_with(pid + 1, || None);

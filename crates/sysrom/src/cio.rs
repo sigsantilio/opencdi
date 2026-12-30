@@ -87,9 +87,33 @@ impl Kernel {
         h.read_u32(r.a[7] + 4 + n * 4)
     }
 
+    // A call that a cartridge's driver answers: its result comes in cio_result; observed (Lucky Luke opens and closes /mv and /ma through the library).
+    fn cio_wait(&mut self, ci: usize, func: u16, pos: u32, r: Regs) -> Out {
+        self.procs[ci].as_mut().unwrap().lib = Some((func, (pos, r)));
+        Out::Switched
+    }
+
+    // The registers the title gets back when the driver has answered `x` to a library call.
+    pub fn cio_result(&mut self, h: &mut dyn Host, ci: usize, x: Regs) -> Regs {
+        let Some((func, (pos, mut r))) = self.procs[ci].as_mut().unwrap().lib.take() else { return x };
+        r.d[0] = match func {
+            _ if x.ccr & 1 != 0 => 0xFFFF_FFFF,
+            0x23..=0x26 => x.d[1],
+            0x27 => pos,
+            0x2A => 0,
+            _ => x.d[0] & 0xFFFF,
+        };
+        r.pc = h.read_u32(r.a[7]);
+        r.a[7] = r.a[7].wrapping_add(4);
+        r
+    }
+
     // One library call; the function number is the word after the trap.
     pub fn cio_call(&mut self, h: &mut dyn Host, ci: usize, func: u16, r: &mut Regs) -> Out {
         let o = self.cio_inner(h, ci, func, r);
+        if matches!(o, Out::Switched) {
+            return o;
+        }
         // Typical times of library calls made by titles.
         self.extra_lines += match func {
             // 8 to 11 lines, 9 and 53 to 59
@@ -101,7 +125,7 @@ impl Kernel {
             0x23 => 12,
             0x24 => 10,
             // 86 and 88 lines in all
-            0x25 => 45,
+            0x25 => 7,
             0x2A => 46,
             _ => 0,
         };
@@ -122,11 +146,15 @@ impl Kernel {
                 let mut x = *r;
                 x.d[0] = r.d[1] & 0xFF;
                 x.a[0] = r.d[0];
-                let done = matches!(self.io_call(h, ci, 0x84, &mut x), Out::Done);
+                let o = self.io_call(h, ci, 0x84, &mut x);
+                if matches!(o, Out::Switched) {
+                    return self.cio_wait(ci, func, 0, *r);
+                }
+                let done = matches!(o, Out::Done);
                 if func == 0x1E {
                     // Each takes the time of a direct open of the same device
                     x.ccr = (x.ccr & !1) | !done as u8;
-                    self.extra_lines += self.open_lines(&x) - if h.mono4() { self.open_saving_490(&x) } else { 0 };
+                    self.extra_lines += self.open_lines(&x).saturating_add_signed(if h.mono4() { -self.open_saving_490(&x) } else { 0 });
                 }
                 match done {
                     true => {
@@ -149,6 +177,8 @@ impl Kernel {
                 x.d[0] = r.d[1] & 0xFF;
                 x.d[1] = if func == 0x1C { Self::stack_arg(h, r, 0) } else { 0x0B };
                 x.a[0] = r.d[0];
+                // With mode bit 5 the create gets a fourth argument as its initial size
+                x.d[2] = if func == 0x1C && x.d[0] & 0x20 != 0 { Self::stack_arg(h, r, 1) } else { 0 };
                 match self.io_call(h, ci, 0x83, &mut x) {
                     Out::Done => r.d[0] = x.d[0] & 0xFFFF,
                     _ => fail(r),
@@ -168,6 +198,7 @@ impl Kernel {
                     _ => 0x8C,
                 };
                 match self.io_call(h, ci, call, &mut x) {
+                    Out::Switched => return self.cio_wait(ci, func, 0, *r),
                     Out::Done => r.d[0] = x.d[1],
                     _ => fail(r),
                 }
@@ -191,6 +222,7 @@ impl Kernel {
                 x.d[0] = path;
                 x.d[1] = pos;
                 match self.io_call(h, ci, 0x88, &mut x) {
+                    Out::Switched => return self.cio_wait(ci, func, pos, *r),
                     Out::Done => r.d[0] = pos,
                     _ => fail(r),
                 }
@@ -200,6 +232,7 @@ impl Kernel {
                 let mut x = *r;
                 x.d[0] = r.d[0] & 0xFFFF;
                 match self.io_call(h, ci, 0x8F, &mut x) {
+                    Out::Switched => return self.cio_wait(ci, func, 0, *r),
                     Out::Done => r.d[0] = 0,
                     _ => fail(r),
                 }

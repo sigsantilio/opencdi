@@ -27,7 +27,7 @@ impl Kernel {
         for &(lo, hi) in &plain {
             self.mem.reserve(lo, hi);
         }
-        let cart = self.scan_cartridge(h) > 0;
+        let cart = self.scan_cartridge(h) > 0 || self.fit_film(h);
         self.clock = (crate::clock::read_rtc(h), crate::kernel::TIME_BEHIND_TICKS);
         if cart {
             let with = crate::layout::system_extents(h.mono4(), true).0;
@@ -162,8 +162,10 @@ impl Kernel {
             prio: 128,
             nest: Vec::new(),
             late: 0,
+            sig_room: 1,
             traps: [None; 16],
             sysnum: false,
+            lib: None,
         };
         if self.procs.len() <= pid {
             self.procs.resize_with(pid + 1, || None);

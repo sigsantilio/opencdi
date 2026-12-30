@@ -6,6 +6,8 @@ use crate::layout::*;
 use crate::stubrom::*;
 
 pub const SYS_PID: usize = 1;
+// fitted (The Apprentice, 220, fields 7760 to 8162, display calls about 100 lines after the field start, 0 to 1 lines off): from the end of the title's F$Event routine to its computing program
+const HOOK_END_TENTHS: u64 = 15;
 const TABLE_BYTES: u32 = 0x400;
 const HOOK_STACK: u32 = 0x800;
 const NEST_STACK: u32 = 0x600;
@@ -255,12 +257,15 @@ impl Kernel {
             let p = self.procs[ci].as_mut().unwrap();
             p.state = State::Dead(0);
             self.cur = None;
-            self.alarm_runs = false;
+            let alarm = std::mem::take(&mut self.alarm_runs);
             // The routine's own calls took the mark: a process inside a call in system state keeps the CPU (OS-9 Technical Manual); else the title runs inside its system process's display call and both spoil the title's shared save area
             if self.busy == Some(SYS_PID) {
                 self.busy = self.procs.iter().position(|p| p.as_ref().is_some_and(|p| (p.sysnum || p.regs.sup) && matches!(p.state, State::Delay(_)))).or(self.held_by).or(self.busy);
             }
             self.held_by = None;
+            if nest.saved.d[7] != crate::gio::IRQ_MARK && !alarm {
+                self.hook_ends(h);
+            }
             if nest.saved.d[7] == crate::gio::IRQ_MARK && self.late_signal(h, nest.prev) {
                 return;
             }
@@ -360,6 +365,27 @@ impl Kernel {
         true
     }
 
+    // Whether the title's own F$Event routine has a system process to wake; without a cartridge always taken so.
+    pub(crate) fn hook_wakes(&self) -> bool {
+        self.cart.is_none() || self.procs.iter().skip(SYS_PID + 1).flatten().any(|p| p.sysnum && matches!(p.state, State::Event { .. }))
+    }
+
+    // A computing program goes on soon after the title's own F$Event routine when that woke no process.
+    pub(crate) fn hook_ends(&mut self, h: &mut dyn Host) {
+        let woke = self.procs.iter().skip(SYS_PID + 1).flatten().any(|p| p.sysnum && p.state == State::Ready);
+        if !self.cost || self.cart.is_some() || woke || h.cycles() > self.video_at + 30 * h.cycles_per_line() as u64 {
+            return;
+        }
+        let due = h.cycles() + HOOK_END_TENTHS * h.cycles_per_line() as u64 / 10;
+        for p in self.procs.iter_mut().skip(SYS_PID + 1).flatten().filter(|p| !p.sysnum && !p.regs.sup) {
+            if let State::Delay(t) = &mut p.state {
+                if h.read_u16(p.regs.pc.wrapping_sub(4)) & 0xFFF0 != 0x4E40 {
+                    *t = due;
+                }
+            }
+        }
+    }
+
     // Runs a guest routine as the system process; the interrupted process resumes when it returns.
     pub(crate) fn start_system(&mut self, h: &mut dyn Host, n: Regs) {
         let prev = self.cur;
@@ -399,8 +425,10 @@ impl Kernel {
             prio: 255,
             nest: Vec::new(),
             late: 0,
+            sig_room: 1,
             traps: [None; 16],
             sysnum: false,
+            lib: None,
         }
     }
 

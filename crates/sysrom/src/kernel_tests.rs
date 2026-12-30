@@ -1032,7 +1032,7 @@ fn a_clock_tick_lengthens_a_short_call_and_not_a_load() {
         let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
         h.run_lines(&mut k, 50);
         let ci = k.cur.take().unwrap();
-        (k.cost, k.boot_tick, k.last_tick) = (true, 0, u64::MAX);
+        (k.cost, k.boot_tick, k.last_tick, k.disc_alarm) = (true, 0, u64::MAX, u64::MAX);
         let line = h.cycles_per_line() as u64;
         let due = h.cycles() + lines * line;
         k.procs[ci].as_mut().unwrap().state = State::Delay(due);
@@ -1222,11 +1222,14 @@ fn a_poll_is_shorter_in_the_vertical_blank_and_takes_a_part_of_a_line_more_in_th
     for _ in 0..312 {
         h.run_lines(&mut k, 1);
         let adj = k.poll_adjust(&h, 0x8D, 0x59, false, 8);
-        if h.scanline() < 32 {
-            assert_eq!(adj, line * -17 / 10);
-        } else {
-            assert_eq!(adj, line * 37 / 100);
-            seen += 1;
+        // a poll partly in the blank saves in proportion, at both ends
+        match h.scanline() {
+            0..=23 => assert_eq!(adj, line * -173 / 100),
+            32..=303 => {
+                assert_eq!(adj, line * 37 / 100);
+                seen += 1;
+            }
+            _ => assert!((line * -173 / 100..line * 37 / 100).contains(&adj), "{adj}"),
         }
         assert_eq!(k.poll_adjust(&h, 0x8D, 0x59, true, 6), 0);
         // a short call saves a quarter of its time in the blank, a longer one only for its part in it, a long one nothing; the same for the part after the field edge
@@ -1321,12 +1324,32 @@ fn a_process_that_waits_for_the_display_wakes_before_the_running_program_goes_on
 }
 
 #[test]
+fn a_wait_that_starts_after_the_display_signal_lasts_until_the_next_one() {
+    for (after, woken) in [(1u32, true), (7, false)] {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let ci = k.cur.unwrap();
+        k.cost = true;
+        k.events.push(Event { id: 0x10000, name: "line_event".into(), value: 0, links: 1, wait_inc: 0, sig_inc: 0 });
+        k.video_due = Some(h.cycles() + 3 * h.cycles_per_line() as u64);
+        k.video_at = h.cycles() - after as u64 * h.cycles_per_line() as u64;
+        let mut r = Regs::default();
+        (r.d[0], r.d[1], r.d[2], r.d[3]) = (0x10000, 4, 1, 1);
+        let Out::Block(s) = k.f_event(&mut h, ci, &mut r) else { panic!("the wait blocks") };
+        k.procs[ci].as_mut().unwrap().state = s;
+        assert_eq!(k.pulse_event(&mut h, "line_event", 1), woken);
+        // the next signal ends it in any case
+        assert_eq!(k.pulse_event(&mut h, "line_event", 1), !woken);
+    }
+}
+
+#[test]
 fn an_interrupt_takes_less_from_a_system_process_than_from_a_program() {
     let lost = |sysnum: bool| {
         let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
         h.run_lines(&mut k, 50);
         let ci = k.cur.unwrap();
-        (k.cost, k.boot_tick) = (true, 0);
+        (k.cost, k.boot_tick, k.disc_alarm) = (true, 0, u64::MAX);
         k.procs[ci].as_mut().unwrap().sysnum = sysnum;
         let start = h.cycles();
         k.last_tick = u64::MAX;
@@ -1339,7 +1362,7 @@ fn an_interrupt_takes_less_from_a_system_process_than_from_a_program() {
 }
 
 #[test]
-fn a_title_goes_on_five_lines_after_its_system_process_waits() {
+fn a_title_goes_on_four_lines_after_its_system_process_waits() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);
     let ci = k.cur.unwrap();
@@ -1351,7 +1374,7 @@ fn a_title_goes_on_five_lines_after_its_system_process_waits() {
     k.cur = Some(w);
     let r = k.procs[w].as_ref().unwrap().regs;
     k.finish(&mut h, w, 0x53, 4, r, Out::Block(State::Event { id: 1, min: 1, max: 1 }));
-    let due = h.cycles() + 5 * h.cycles_per_line() as u64;
+    let due = h.cycles() + 38 * h.cycles_per_line() as u64 / 10;
     assert!(k.cur.is_none() && k.procs[ci].as_ref().unwrap().state == State::Delay(due));
 }
 
@@ -1364,12 +1387,36 @@ fn a_call_in_progress_loses_the_time_of_a_system_process_too() {
     let mut helper = k.procs[ci].as_ref().unwrap().clone();
     helper.sysnum = true;
     let (w, line, now) = (k.procs.len(), h.cycles_per_line() as u64, h.cycles());
+    // the instruction before the return address is `trap #0`
+    h.write_u16(0x9000, 0x4E40);
+    k.procs[ci].as_mut().unwrap().regs.pc = 0x9004;
     k.procs[ci].as_mut().unwrap().state = State::Delay(now + 7 * line);
     k.procs.push(Some(helper));
     k.cur = Some(w);
     let r = k.procs[w].as_ref().unwrap().regs;
     k.finish(&mut h, w, 0x53, 4, r, Out::Block(State::Event { id: 1, min: 1, max: 1 }));
-    assert!(k.procs[ci].as_ref().unwrap().state == State::Delay(now + 12 * line));
+    assert!(k.procs[ci].as_ref().unwrap().state == State::Delay(now + 13 * line));
+}
+
+#[test]
+fn a_clock_tick_puts_off_the_title_s_event_routine() {
+    // lines from the display interrupt to the routine, with the last tick that many lines before it, and with one in between
+    let due = |before: u64, during: bool| {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        k.events.push(Event { id: 0x10000, name: "line_event".into(), value: 0, links: 1, wait_inc: 0, sig_inc: 0 });
+        k.svc = Some(crate::sysstate::SvcTables { sys: 0x7000, usr: 0x7400, hook_stack: (0, 0), a3: vec![[0; 2]; 256], owner: 0 });
+        h.write_u32(0x7000 + 0x53 * 4, 0x6000);
+        let line = h.cycles_per_line() as u64;
+        (k.cost, k.boot_tick) = (true, h.cycles() - before * line);
+        k.video_isr_start(&mut h);
+        if during {
+            k.tick_in_call(&mut h);
+        }
+        (k.video_due.unwrap() - h.cycles()) / line
+    };
+    let plain = due(50, false);
+    assert_eq!((due(1, false) - plain, due(50, true) - plain), (1, 2));
 }
 
 #[test]
@@ -1420,6 +1467,9 @@ fn a_program_with_more_memory_data_and_pointers_takes_longer_to_start() {
     h.write_u32(m + 0x90, 20);
     h.write_u32(m + 0x90 + 4 + 40 + 4, 10);
     assert_eq!(k.fork_lines(&mut h, m, 8500), 115 + 100 + 10 + 3);
+    // the 490 without a cartridge starts it 8 lines sooner
+    h.bus.mono4 = true;
+    assert_eq!(k.fork_lines(&mut h, m, 8500), 115 + 100 + 10 + 3 - 8);
 }
 
 #[test]
@@ -1761,7 +1811,7 @@ fn a_tick_just_before_the_display_interrupt_holds_its_signal_until_the_next_one(
         k.boot_tick = 0;
         h.bus.cycles = 10 * tick + 10 * line;
         k.video_at = 10 * tick + line * tenths / 10;
-        k.video_held = computing.then_some(ci);
+        k.video_held = Some(ci).filter(|_| computing && k.in_tick(&h));
         k.ucm_irq(&mut h, 10);
         (k.ucm.sig_due[0].0 - 10 * tick) / line
     };
@@ -1833,7 +1883,7 @@ fn a_tick_just_before_the_display_interrupt_keeps_the_title_computing_until_the_
     let mut runs = |tenths: u64, later: u64| {
         k.boot_tick = 0;
         k.video_at = 10 * tick + line * tenths / 10;
-        k.video_held = Some(ci);
+        k.video_held = Some(ci).filter(|_| k.in_tick(&h));
         h.bus.cycles = 10 * tick + later * line;
         k.cur = None;
         k.schedule(&mut h);
@@ -1869,6 +1919,18 @@ fn an_open_of_a_missing_name_takes_longer_and_does_not_read_its_mode_as_a_path()
         (k.open_lines(&r), k.open_saving_490(&r))
     };
     assert_eq!([lines(0), lines(1), lines(3), lines(0x81)], [(185, 0); 4]);
+}
+
+#[test]
+fn the_first_open_of_the_display_takes_longer_on_the_490() {
+    let (mut h, mut k) = started();
+    for (j, b) in b"/vid\0".iter().enumerate() {
+        h.write_u8(0x7000 + j as u32, *b);
+    }
+    let r = sys(&mut h, &mut k, 0x84, [3, 0], [0x7000, 0, 0]).unwrap();
+    assert_eq!((k.open_lines(&r), k.open_saving_490(&r)), (242, -6));
+    let r = sys(&mut h, &mut k, 0x84, [3, 0], [0x7000, 0, 0]).unwrap();
+    assert_eq!((k.open_lines(&r), k.open_saving_490(&r)), (242, 18));
 }
 
 #[test]
@@ -2085,7 +2147,7 @@ fn a_red_book_sector_takes_more_on_the_490() {
             _ => 0.0,
         }
     };
-    assert_eq!((lost(false), lost(true)), (7.5, 9.5));
+    assert_eq!((lost(false), lost(true)), (8.1, 9.7));
 }
 
 #[test]
@@ -2113,10 +2175,30 @@ fn the_window_of_a_held_wake_lies_earlier_on_the_490() {
     let mut held = |mono4: bool, hundredths: u64| {
         h.bus.mono4 = mono4;
         k.video_at = 10 * tick + line * hundredths / 100;
-        k.tick_holds_signal(&h).is_some()
+        h.bus.cycles = k.video_at;
+        k.slice_end = k.tick(&h) + 2;
+        k.in_tick(&h)
     };
     assert_eq!([130, 150, 230, 250].map(|x| held(true, x)), [false, true, true, false]);
     assert_eq!([200, 220, 280, 300].map(|x| held(false, x)), [false, true, true, false]);
+}
+
+#[test]
+fn a_fresh_time_slice_and_a_music_sector_move_the_window_of_a_held_wake() {
+    let (mut h, mut k) = started();
+    k.cost = true;
+    h.bus.ntsc = true;
+    let (line, tick, cps) = (h.cycles_per_line() as u64, Kernel::tick_cycles(&h), h.cycles_per_sector() as u64);
+    k.boot_tick = 0;
+    let mut held = |hundredths: u64, ticks: u64, sector: Option<u64>| {
+        k.video_at = 10 * tick + line * hundredths / 100;
+        h.bus.cycles = k.video_at;
+        k.slice_end = k.tick(&h) + ticks;
+        k.cdda = sector.map(|s| crate::play::Cdda { block: 0, lba: 0, left: 5, next_due: k.video_at + cps - s * line / 10 });
+        k.in_tick(&h)
+    };
+    assert_eq!([held(230, 2, None), held(90, 2, None), held(230, 1, None), held(90, 1, None)], [true, false, false, true]);
+    assert_eq!([held(1035, 2, None), held(1035, 2, Some(139)), held(435, 2, Some(54)), held(205, 2, Some(103))], [false, true, true, false]);
 }
 
 #[test]
@@ -2431,4 +2513,134 @@ fn a_picture_address_in_any_column_of_the_first_line_ends_the_running_list() {
     let run = k.ucm.fcts.iter().find(|f| f.id as u32 == fct).unwrap().run.0;
     let tail: Vec<u32> = (21..30).map(|n| h.read_u32(run + n * 4)).collect();
     assert_eq!(tail, [0xC000_1513, 0x7800_0402, 0x1000_0000, 0x1000_0000, 0x1000_0000, 0x1000_0000, 0x1000_0000, 0x1000_0000, 0x5003_1C70]);
+}
+
+#[test]
+fn a_send_that_makes_the_signal_queue_longer_than_ever_takes_more_time() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let pid = k.cur.unwrap();
+    k.cost = true;
+    k.procs[pid].as_mut().unwrap().icpt = Some((0x6000, 0));
+    let line = h.cycles_per_line() as u64;
+    let due = h.cycles() + 28 * line;
+    let mut send = |k: &mut Kernel| {
+        let room = k.queue_room(&mut h, pid as u16, due);
+        k.ucm.sig_due.push((due + room * line, pid as u16, 0x104));
+        room
+    };
+    assert_eq!((send(&mut k), send(&mut k)), (0, 11));
+    // the first signal waits too
+    assert_eq!(k.ucm.sig_due[0].0, due + 11 * line);
+    k.ucm.sig_due.clear();
+    assert_eq!((send(&mut k), send(&mut k), send(&mut k)), (0, 0, 11));
+}
+
+#[test]
+fn a_program_goes_on_sooner_when_the_title_s_event_routine_wakes_no_process() {
+    // lines the computing program loses to a display interrupt whose routine returns at once, with and without a system process it woke
+    let lost = |woke: bool| {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let ci = k.cur.take().unwrap();
+        let line = h.cycles_per_line() as u64;
+        (k.cost, k.video_at) = (true, h.cycles());
+        k.procs[ci].as_mut().unwrap().state = State::Delay(h.cycles() + 13 * line);
+        if woke {
+            let mut p = k.new_sys_proc();
+            (p.pid, p.sysnum) = (3, true);
+            k.procs.resize_with(4, || None);
+            k.procs[3] = Some(p);
+        }
+        k.hook_ends(&mut h);
+        let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!() };
+        (t - h.cycles()) / line
+    };
+    assert_eq!((lost(true), lost(false) < 5), (13, true));
+}
+
+#[test]
+fn the_disc_driver_s_alarm_lengthens_the_call_it_lands_in() {
+    let after = |alarm: u64| {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let ci = k.cur.take().unwrap();
+        (k.cost, k.boot_tick, k.last_tick) = (true, 0, u64::MAX);
+        k.disc_alarm = k.tick_count(&h) % 500 + alarm;
+        let line = h.cycles_per_line() as u64;
+        let due = h.cycles() + 20 * line;
+        k.procs[ci].as_mut().unwrap().state = State::Delay(due);
+        k.on_scanline(&mut h);
+        let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("no call in progress") };
+        (t - due) as f64 / line as f64
+    };
+    assert_eq!((after(0), after(1)), (18.0, 2.5));
+}
+
+// A title with the cartridge fitted without its ROM; the disc holds a file named like the audio device.
+fn started_with_film() -> (TestHost, Kernel) {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[("ma", b"sound"), ("mv", b"film")]);
+    h.bus.dvc = vec![0; 0x20_0000];
+    assert!(k.fit_film(&mut h));
+    k.try_start(&mut h);
+    (h, k)
+}
+
+fn open_name(h: &mut TestHost, k: &mut Kernel, name: &str) -> Result<u32, u16> {
+    for (j, b) in name.bytes().chain([0]).enumerate() {
+        h.write_u8(0x7000 + j as u32, b);
+    }
+    sys(h, k, 0x84, [3, 0], [0x7000, 0, 0]).map(|r| r.d[0])
+}
+
+#[test]
+fn only_a_name_with_a_slash_opens_a_film_device() {
+    let (_, k) = started_with_film();
+    assert_eq!(["/mv", "/MA", "ma", "mv", "/cd/ma"].map(|n| k.film_name(n)), [Some(false), Some(true), None, None, None]);
+}
+
+#[test]
+fn no_film_device_without_a_cartridge() {
+    let (mut h, mut k) = started();
+    assert!(!k.fit_film(&mut h) && k.film_name("/mv").is_none());
+}
+
+#[test]
+fn both_halves_share_one_module_and_give_their_memory_back() {
+    let (mut h, mut k) = started_with_film();
+    let before = k.mem.total_free();
+    let v = open_name(&mut h, &mut k, "/mv").unwrap();
+    let a = open_name(&mut h, &mut k, "/ma").unwrap();
+    let i = k.dir.find("AVSYNC00").unwrap();
+    assert_eq!(k.dir.entries[i].links, 2);
+    for n in [v, a] {
+        sys(&mut h, &mut k, 0x8F, [n, 0], [0; 3]).unwrap();
+    }
+    assert!(k.dir.find("AVSYNC00").is_none());
+    assert_eq!(k.mem.total_free(), before);
+}
+
+#[test]
+fn a_library_call_answered_by_a_cartridge_driver_returns_as_the_library_does() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let ci = k.cur.unwrap();
+    h.write_u32(0x9000, 0x0012_3456);
+    let mut at = Regs::default();
+    (at.d[0], at.d[1], at.a[7]) = (0x9100, 3, 0x9000);
+    let mut answer = |func: u16, pos: u32, d0: u32, d1: u32, ccr: u8| {
+        k.procs[ci].as_mut().unwrap().lib = Some((func, (pos, at)));
+        let mut x = Regs::default();
+        (x.d[0], x.d[1], x.ccr) = (d0, d1, ccr as _);
+        let r = k.cio_result(&mut h, ci, x);
+        assert_eq!((r.pc, r.a[7]), (0x0012_3456, 0x9004));
+        r.d[0]
+    };
+    assert_eq!(answer(0x1E, 0, 8, 3, 0), 8);
+    assert_eq!(answer(0x1E, 0, 8, 0xDD, 1), 0xFFFF_FFFF);
+    assert_eq!(answer(0x23, 0, 8, 100, 0), 100);
+    assert_eq!(answer(0x27, 77, 8, 0, 0), 77);
+    assert_eq!(answer(0x2A, 0, 8, 0, 0), 0);
+    let plain = Regs { pc: 0x500, ..Regs::default() };
+    assert_eq!(k.cio_result(&mut h, ci, plain).pc, 0x500);
 }

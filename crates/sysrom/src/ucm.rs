@@ -472,25 +472,44 @@ impl Kernel {
             } else {
                 self.ucm.ssig = None;
                 let due = self.tick_holds_signal(h).unwrap_or(h.cycles() + SIG_LATENCY_LINES.saturating_sub(elapsed_lines) * h.cycles_per_line() as u64);
-                self.ucm.sig_due.push((due, pid, sig));
+                let room = self.queue_room(h, pid, due) * h.cycles_per_line() as u64;
+                self.ucm.sig_due.push((due + room, pid, sig));
             }
         }
     }
 
+    // Whether the display interrupt that comes now, while the title computes, is one that a clock tick holds.
     // When the display interrupt comes 2.2 to 2.8 lines after a tick's edge while the title computes, its signal is seen at the next edge; at 2.0 in two of five fields; never at 1.8 or 3.0
+    pub(crate) fn in_tick(&self, h: &dyn Host) -> bool {
+        let (t, line) = (Self::tick_cycles(h) as i64, h.cycles_per_line() as i64);
+        let since = (self.video_at.saturating_sub(self.boot_tick) as i64 % t) * 100 / line;
+        // 1.8 to 2.8 lines after the edge on the 220 and 1.4 to 2.35 on the 490 when the tick ends the title's time slice, a line less when the title got the CPU back after the tick before
+        let fresh = self.slice_end == self.tick(h) + 1;
+        let (from, to) = match (h.mono4(), h.pal(), fresh) {
+            (true, _, false) => (138, 238),
+            (true, _, true) => (33, 47),
+            (_, true, _) => (210, 290),
+            (_, _, false) => (178, 280),
+            (_, _, true) => (80, 113),
+        };
+        let Some(sector) = self.music_lines(h, self.video_at).map(|s| s as i64 * 10) else { return (from..to).contains(&since) };
+        // A Red Book sector's interrupt just before the tick puts the tick off until it ends, one right after the tick's start keeps the tick from ending
+        let (own, first, last) = if h.mono4() { (1200, 20, 170) } else { (1150, -120, 10) };
+        if sector < own && (first..last).contains(&(since - sector)) {
+            return true;
+        }
+        let since = if sector > since && sector - own < since { sector - own } else { since };
+        (from..to).contains(&since)
+    }
+
+    // The next edge, for a signal or a wake that the tick before holds.
     pub(crate) fn tick_holds_signal(&self, h: &dyn Host) -> Option<u64> {
         if !self.cost || self.cart.is_some() || self.video_held.is_none() {
             return None;
         }
         let (t, line) = (Self::tick_cycles(h), h.cycles_per_line() as u64);
         let since = self.video_at.saturating_sub(self.boot_tick) % t;
-        // 1.9 to 2.8 lines after the edge on the 220, 1.45 to 2.35 on the 490
-        let (from, to) = match (h.mono4(), h.pal()) {
-            (true, _) => (140, 240),
-            (_, true) => (210, 290),
-            _ => (188, 285),
-        };
-        (line * from / 100..line * to / 100).contains(&since).then_some(self.video_at - since + t + TICK_SIGNAL_LINES * line)
+        Some(self.video_at - since + t + TICK_SIGNAL_LINES * line)
     }
 
     // A call of the title before that edge leaves the kernel too: the signal is seen on its return.

@@ -30,6 +30,8 @@ pub struct Cart {
     pub irq_stack: Option<(u32, u32)>,
     // The memory-area list the configuration program edits: its block and the anchor.
     pub area: Option<(u32, u32)>,
+    // The built-in drivers, when the cartridge has no ROM image.
+    pub film: Option<crate::film::Film>,
 }
 
 impl Kernel {
@@ -75,6 +77,26 @@ impl Kernel {
             self.sync_dir(h);
         }
         n
+    }
+
+    // A cartridge whose RAM answers but whose ROM holds no module: its drivers come from film.rs and its two banks are entered here.
+    pub fn fit_film(&mut self, h: &mut dyn Host) -> bool {
+        let seen = [0x5AA5, 0xA55A].iter().all(|&v| {
+            h.write_u16(RAM, v);
+            h.read_u16(RAM) == v
+        });
+        if !seen || h.read_u16(ROM) == module::SYNC {
+            return false;
+        }
+        h.write_u16(RAM, 0);
+        self.mem.add_bank_first(Bank::new(RAM_COLOR, RAM, RAM_END));
+        self.cart = Some(Cart { film: Some(crate::film::Film::new()), ..Default::default() });
+        self.build_area_list(h);
+        // the picture RAM is the second area; OpenCDI src/dvc.rs opens it after 64 register writes
+        crate::film::wake_chip(h);
+        let (lo, hi) = crate::film::PICTURE_AREA;
+        self.mem.add_bank(Bank::new(0x90, lo, hi));
+        true
     }
 
     // Runs the cartridge's configuration program before the application; true while it has not finished.
@@ -136,8 +158,10 @@ impl Kernel {
             prio: 128,
             nest: Vec::new(),
             late: 0,
+            sig_room: 1,
             traps: [None; 16],
             sysnum: false,
+            lib: None,
         };
         if self.procs.len() <= pid {
             self.procs.resize_with(pid + 1, || None);

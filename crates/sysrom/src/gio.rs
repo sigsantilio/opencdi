@@ -336,6 +336,9 @@ impl Kernel {
     // A guest entry returned: the caller gets the register image back, or the error; an Init goes on to the Open.
     pub fn gio_return(&mut self, h: &mut dyn Host, ci: usize, op: u8, gp: usize, cur: &Regs, nest: &Nest) {
         let failed = cur.ccr & 1 != 0;
+        // Calls into the cartridge's driver do not add up what the next call gives back, only the part of a line stays
+        let line = h.cycles_per_line() as i64;
+        self.procs[ci].as_mut().unwrap().late %= line;
         if op == DRV_TERM {
             let c = self.cart.as_mut().unwrap();
             let st = std::mem::take(&mut c.gdevs[gp].stat);
@@ -343,6 +346,7 @@ impl Kernel {
                 self.mem.free(st.0, st.1);
             }
             let u = nest.saved;
+            let u = self.cio_result(h, ci, u);
             self.procs[ci].as_mut().unwrap().regs = u;
             // The close that stops the cartridge's driver takes 120 to 135 lines, 57 of them the cartridge's own; the time of an exit holds its closes already (EXIT_CART_LINES)
             if self.cost && u.d[2] != crate::kernel::EXIT_MARK {
@@ -400,8 +404,9 @@ impl Kernel {
         let cost = self.cost;
         // 0.5 to 1.1 lines more than whole ones; a window move takes whole lines
         let part = if matches!(op, FM_GETSTAT | FM_SETSTAT) && nest.saved.d[1] & 0xFFFF != 0x10C { h.cycles_per_line() as u64 * if nest.saved.d[1] & 0xFFFF == 0x120 { 9 } else { 7 } / 10 } else { 0 };
-        let p = self.procs[ci].as_mut().unwrap();
-        p.regs = u;
+        // the open that makes the drivers' shared module, as film_attach has it
+        let made = self.dir.find("AVSYNC00").is_some_and(|i| self.dir.entries[i].links == 1);
+        let first = if made { 4 * self.search_lines("AVSYNC00").saturating_sub(crate::film::FIRST_SEARCH + 6) as u64 } else { 0 };
         // Opening /mv takes 740 to 767 lines, the cartridge's own code 650 of them, /ma 326 to 415 with 99 of its own, a close 128 with 61.
         let lines = match op {
             // 22 to 24 lines
@@ -411,12 +416,15 @@ impl Kernel {
                 (true, false) => 240,
                 (true, true) => 225,
                 // 230 to 249 lines pass before the cartridge's driver starts on the 220, 213 on the 490
-                (false, false) => 238,
+                (false, false) => 238 + first,
                 (false, true) => 213,
             },
             FM_CLOSE => 68,
             _ => 0,
         };
+        let u = self.cio_result(h, ci, u);
+        let p = self.procs[ci].as_mut().unwrap();
+        p.regs = u;
         if cost && lines > 0 {
             p.state = State::Delay(h.cycles() + lines * h.cycles_per_line() as u64 + part);
             if p.sysnum || u.sup {

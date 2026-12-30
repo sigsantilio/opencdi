@@ -23,6 +23,8 @@ pub enum Dev {
     Vid,
     Kb,
     Guest(usize),
+    // a half of the cartridge without its ROM: video or audio
+    Movie(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -114,7 +116,11 @@ impl Io {
     }
 
     pub fn display_open(&self) -> bool {
-        self.paths.iter().flatten().any(|p| matches!(p.dev, Dev::Vid | Dev::Ptr))
+        self.display_paths() > 0
+    }
+
+    pub fn display_paths(&self) -> usize {
+        self.paths.iter().flatten().filter(|p| matches!(p.dev, Dev::Vid | Dev::Ptr)).count()
     }
 
     // Drops a reference; returns the file manager's blocks once the path is gone (a guest path of an ending process is dropped by Kernel::gio_drop).
@@ -274,6 +280,10 @@ impl Kernel {
         self.path_of(ci, num).and_then(|i| self.io.paths[i].as_ref()).map(|p| &p.dev)
     }
 
+    pub(crate) fn path_index(&self, ci: usize, num: u32) -> Option<usize> {
+        self.path_of(ci, num)
+    }
+
     fn path_of(&self, ci: usize, num: u32) -> Option<usize> {
         let p = self.procs[ci].as_ref().unwrap();
         let n = (num & 0xFFFF) as usize;
@@ -344,6 +354,14 @@ impl Kernel {
                 }
             }
         }
+        if call == 0x8D || call == 0x8E {
+            if let Some((pi, audio)) = self.path_of(ci, r.d[0]).and_then(|pi| match self.io.paths[pi].as_ref()?.dev {
+                Dev::Movie(audio) => Some((pi, audio)),
+                _ => None,
+            }) {
+                return self.film_call(h, ci, call == 0x8E, pi, audio, r);
+            }
+        }
         match call {
             0x80 | 0x81 => {
                 // I$Attach returns the device table entry in a2 (entries 0x12 bytes apart: driver, static storage, descriptor, file manager, user count word); I$Detach of the entry counts the users down and at 0 clears storage and descriptor.
@@ -378,6 +396,9 @@ impl Kernel {
                     h.write_u16(e + 16, u + 1);
                     if key == "cd" && u == 0 {
                         self.io.remount = true;
+                        if !h.mono4() {
+                            self.restart_disc_alarm(h);
+                        }
                         // the driver starts again without a directory (no path has this name); on the 490 the launcher keeps it running
                         if !h.mono4() {
                             self.io.last_dir = Some("/".to_string());
@@ -447,6 +468,10 @@ impl Kernel {
                         // 5 to 10 lines for an inherited path another process still holds, 5 to 7 in titles
                         self.close_shared = self.io.paths[pi].as_ref().is_some_and(|p| p.refs > 1);
                         // 75 to 86 lines, 71 with a cartridge
+                        // 93 to 95 lines for the audio half, 120 to 139 for the video one
+                        if let (Some(Dev::Movie(audio)), false) = (self.io.paths[pi].as_ref().map(|p| p.dev.clone()), self.close_shared) {
+                            self.extra_lines += if audio { 59 } else { 96 };
+                        }
                         self.extra_lines += if vid && !self.close_shared { if self.cart.is_some() { 33 } else { 38 } } else { 0 };
                         self.close_path(h, pi);
                         // The extension module is released when the owning path closes
@@ -482,7 +507,8 @@ impl Kernel {
         if let Some(di) = self.guest_desc(h, &name) {
             return self.gio_open(h, ci, r, di);
         }
-        let dev = match resolve(&name) {
+        let film = self.film_name(&name);
+        let dev = match film.map_or_else(|| resolve(&name), |audio| Target::Dev(Dev::Movie(audio))) {
             Target::Dev(d) => d,
             Target::Nv(f) => {
                 let mut w = NvWin(h);
@@ -501,7 +527,7 @@ impl Kernel {
                         return Out::Err(E_CEF);
                     }
                     (None, true) => match nrf::create(&mut w, &f, r.d[1] as u8) {
-                        // inferred: a file whose size does not fit is not made
+                        // A file whose size does not fit is not made
                         Ok(a) => match nrf::set_size(&mut w, a, r.d[2]) {
                             Ok(a) => {
                                 self.nv_stamp(h, a, true);
@@ -585,6 +611,12 @@ impl Kernel {
         }
         if matches!(dev, Dev::Cd { .. }) {
             self.disc_block(h.mono4());
+        }
+        if let Dev::Movie(audio) = dev {
+            if let Err(e) = self.film_attach(h, audio) {
+                mem.iter().for_each(|b| self.mem.free(b.0, b.1));
+                return Out::Err(e);
+            }
         }
         let pi = self.io.open_path(dev);
         self.io.paths[pi].as_mut().unwrap().mem = mem;
