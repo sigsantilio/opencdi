@@ -75,6 +75,9 @@ impl Kernel {
             self.cart = Some(Cart { config: self.dir.find(CONFIG).is_some(), ..Default::default() });
             self.build_area_list(h);
             self.sync_dir(h);
+            if self.dir.find(CONFIG).is_none() {
+                self.add_picture_area(h);
+            }
         }
         n
     }
@@ -92,11 +95,16 @@ impl Kernel {
         self.mem.add_bank_first(Bank::new(RAM_COLOR, RAM, RAM_END));
         self.cart = Some(Cart { film: Some(crate::film::Film::new()), ..Default::default() });
         self.build_area_list(h);
+        self.add_picture_area(h);
+        true
+    }
+
+    // For a cartridge without a configuration program that would enter its picture RAM.
+    fn add_picture_area(&mut self, h: &mut dyn Host) {
         // the picture RAM is the second area; OpenCDI src/dvc.rs opens it after 64 register writes
         crate::film::wake_chip(h);
         let (lo, hi) = crate::film::PICTURE_AREA;
         self.mem.add_bank(Bank::new(0x90, lo, hi));
-        true
     }
 
     // Runs the cartridge's configuration program before the application; true while it has not finished.

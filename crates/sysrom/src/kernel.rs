@@ -114,7 +114,7 @@ const EXIT_BYTES_A_TENTH: u64 = 1080;
 // A program's list of returned memory, 0x30 bytes
 const EXIT_LIST_TENTHS: u64 = 140;
 // The two cartridge paths, without the cartridge's own code
-const EXIT_CART_LINES: u32 = 142;
+const EXIT_CART_LINES: u32 = 134;
 // Marks an F$Exit that is issued again after a cartridge path was closed.
 pub(crate) const EXIT_MARK: u32 = 0x4558_4954;
 // A refused SetStat 0x100 or 0x11E on a cartridge path takes 6 lines, the cartridge's own code 1 of them

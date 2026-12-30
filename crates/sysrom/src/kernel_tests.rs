@@ -2593,6 +2593,58 @@ fn open_name(h: &mut TestHost, k: &mut Kernel, name: &str) -> Result<u32, u16> {
     sys(h, k, 0x84, [3, 0], [0x7000, 0, 0]).map(|r| r.d[0])
 }
 
+// A title opens both devices of the generated cartridge ROM and closes them; the ROM's own 68000 file manager and driver answer.
+#[test]
+fn the_generated_cartridge_rom_runs_on_this_system() {
+    let source = "
+start     lea $7000,a4
+          lea mv(pc),a0
+          bsr.s open
+          lea ma(pc),a0
+          bsr.s open
+          moveq #3,d0
+          bsr.s close
+          moveq #4,d0
+          bsr.s close
+.stay     bra.s .stay
+open      moveq #3,d0
+          os9 $84
+          bra.s step
+close     os9 $8F
+step      bcs.s step
+          addq.b #1,(a4)
+.wait     tst.b 1(a4)
+          beq.s .wait
+          clr.b 1(a4)
+          rts
+mv        dc.b \"/mv\",0
+ma        dc.b \"/ma\",0
+";
+    let (code, _) = crate::rom::asm68::assemble(source, 0, &[]).unwrap();
+    let (mut h, mut k) = boot_with(&code, &[]);
+    h.bus.dvc = vec![0; 0x20_0000];
+    h.bus.dvc[0x14_0000..0x18_0000].copy_from_slice(&crate::rom::build(false).unwrap());
+    assert_eq!(k.scan_cartridge(&mut h), 6);
+    assert!(k.mem.alloc(0x90, 0x78000).is_some());
+    h.write_u16(0x7000, 0);
+    k.try_start(&mut h);
+    let mut seen = Vec::new();
+    for step in 1..=4 {
+        for _ in 0..2000 {
+            if h.read_u8(0x7000) == step {
+                break;
+            }
+            h.run_lines(&mut k, 1);
+        }
+        let c = k.cart.as_ref().unwrap();
+        let s: Vec<u32> = c.gdevs.iter().map(|d| d.stat.0).collect();
+        assert!(s.iter().all(|&a| a == 0 || a == s[s.len() - 1]), "one storage for one port: {s:X?}");
+        seen.push((h.read_u8(0x7000), c.gpaths.iter().flatten().count(), s.iter().filter(|&&a| a != 0).count()));
+        h.write_u8(0x7001, 1);
+    }
+    assert_eq!(seen, [(1, 1, 1), (2, 2, 2), (3, 1, 1), (4, 0, 0)]);
+}
+
 #[test]
 fn only_a_name_with_a_slash_opens_a_film_device() {
     let (_, k) = started_with_film();

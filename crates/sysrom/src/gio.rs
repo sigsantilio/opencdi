@@ -49,7 +49,7 @@ const DT_DESC: u32 = 8;
 const DT_FMGR: u32 = 12;
 const DT_USRS: u32 = 16;
 const IRQ_STACK: u32 = 0x800;
-const CLOSE_TERM_LINES: u64 = 73;
+const CLOSE_TERM_LINES: u64 = 69;
 // The part of a call's time that passes before the cartridge's driver starts.
 const GUEST_ENTRY_LINES: u64 = 2;
 
@@ -153,6 +153,22 @@ impl Kernel {
         Out::Done
     }
 
+    // Static storage for a device being attached; true when it is new and the driver's Init has to run.
+    fn gio_storage(&mut self, h: &mut dyn Host, desc: u32, drv: u32, size: u32) -> Option<((u32, u32), bool)> {
+        let port = h.read_u32(desc + M_PORT);
+        // OS-9 Technical Manual (I$Attach): devices with one driver and one port address share the static storage, and Init runs once
+        if let Some(d) = self.cart.as_ref()?.gdevs.iter().find(|d| d.drv == drv && d.stat.0 != 0 && h.read_u32(d.desc + M_PORT) == port) {
+            return Some((d.stat, false));
+        }
+        let stat = self.mem.alloc_user(0, size)?;
+        for o in 0..stat.1 {
+            h.write_u8(stat.0 + o, 0);
+        }
+        // OS-9 Technical Manual: the port address of the descriptor is the first static variable (V_PORT)
+        h.write_u32(stat.0, port);
+        Some((stat, true))
+    }
+
     // I$Open of a guest device: attach (driver Init on first use), a path descriptor with the descriptor's options, then the file manager's Open.
     pub fn gio_open(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs, di: usize) -> Out {
         let desc = self.dir.entries[di].addr;
@@ -170,20 +186,16 @@ impl Kernel {
                 // OS-9 Technical Manual (I$Attach): a detached device gets new static storage and its driver's Init again
                 let dri = self.dir.entries.iter().position(|e| e.addr == self.cart.as_ref().unwrap().gdevs[g].drv);
                 let size = crate::mem::round(dri.map_or(0x10, |i| self.dir.entries[i].hdr.mem.max(0x10)));
-                let Some(stat) = self.mem.alloc_user(0, size) else {
+                let drv = self.cart.as_ref().unwrap().gdevs[g].drv;
+                let Some((stat, fresh)) = self.gio_storage(h, desc, drv, size) else {
                     self.mem.free(block.0, block.1);
                     self.mem.free(image.0, image.1);
                     return Out::Err(E_MEMFUL);
                 };
-                for o in 0..stat.1 {
-                    h.write_u8(stat.0 + o, 0);
-                }
-                let port = h.read_u32(desc + M_PORT);
-                h.write_u32(stat.0, port);
                 let c = self.cart.as_mut().unwrap();
                 c.gdevs[g].stat = stat;
                 h.write_u32(c.gdevs[g].entry + DT_STAT, stat.0);
-                (g, true)
+                (g, fresh)
             }
             None => {
                 let (Some(fi), Some(dri)) = (module_at(self, h, desc, M_FMGR), module_at(self, h, desc, M_PDEV)) else {
@@ -192,17 +204,12 @@ impl Kernel {
                     return Out::Err(E_MNF);
                 };
                 let size = crate::mem::round(self.dir.entries[dri].hdr.mem.max(0x10));
-                let Some(stat) = self.mem.alloc_user(0, size) else {
+                let drv = self.dir.entries[dri].addr;
+                let Some((stat, fresh)) = self.gio_storage(h, desc, drv, size) else {
                     self.mem.free(block.0, block.1);
                     self.mem.free(image.0, image.1);
                     return Out::Err(E_MEMFUL);
                 };
-                for o in 0..stat.1 {
-                    h.write_u8(stat.0 + o, 0);
-                }
-                // OS-9 Technical Manual: the port address of the descriptor is the first static variable (V_PORT)
-                let port = h.read_u32(desc + M_PORT);
-                h.write_u32(stat.0, port);
                 self.dir.entries[fi].links += 1;
                 self.dir.entries[dri].links += 1;
                 self.dir.entries[di].links += 1;
@@ -215,7 +222,7 @@ impl Kernel {
                 h.write_u16(entry + DT_USRS, 0);
                 let c = self.cart.as_mut().unwrap();
                 c.gdevs.push(GDev { desc, fm, drv, stat, entry });
-                (c.gdevs.len() - 1, true)
+                (c.gdevs.len() - 1, fresh)
             }
         };
         let entry = self.cart.as_ref().unwrap().gdevs[g].entry;
@@ -270,6 +277,10 @@ impl Kernel {
             h.write_u32(image + i * 4, r.d[i as usize]);
             h.write_u32(image + 0x20 + i * 4, r.a[i as usize]);
         }
+        if op == FM_CLOSE {
+            // OS-9 Technical Manual (I$Close): the path's user count is lowered before the file manager is called
+            h.write_u16(pd + PD_COUNT, 0);
+        }
         h.write_u16(pd + PD_CPR, ci as u16);
         h.write_u32(pd + PD_RGS, image);
         h.write_u16(pd + PD_LPROC, ci as u16);
@@ -318,6 +329,12 @@ impl Kernel {
         if d.stat.0 == 0 {
             return false;
         }
+        // the storage goes with the last device that shares it
+        let c = self.cart.as_mut().unwrap();
+        if c.gdevs.iter().enumerate().any(|(i, o)| i != g && o.stat.0 == d.stat.0) {
+            c.gdevs[g].stat = (0, 0);
+            return false;
+        }
         let Some(stack) = self.nest_stack() else { return false };
         let mut n = u;
         n.a[1] = d.desc;
@@ -348,7 +365,7 @@ impl Kernel {
             let u = nest.saved;
             let u = self.cio_result(h, ci, u);
             self.procs[ci].as_mut().unwrap().regs = u;
-            // The close that stops the cartridge's driver takes 120 to 135 lines, 57 of them the cartridge's own; the time of an exit holds its closes already (EXIT_CART_LINES)
+            // The close that stops the cartridge's driver takes 120 to 135 lines, 61 of them the cartridge's own; the time of an exit holds its closes already (EXIT_CART_LINES)
             if self.cost && u.d[2] != crate::kernel::EXIT_MARK {
                 return self.finish_late(h, ci, CLOSE_TERM_LINES);
             }
