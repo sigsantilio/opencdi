@@ -382,6 +382,7 @@ impl Kernel {
             self.film_mut().ram = ram;
         }
         let was = self.film().unwrap().units[k].play.is_some();
+        let frozen = self.film().unwrap().units[k].play.as_ref().is_some_and(|p| p.frozen);
         let mut u = std::mem::take(&mut self.film_mut().units[k]);
         let done = u.call(h, set, pi as u16, pid, &mut a);
         self.film_mut().units[k] = u;
@@ -390,12 +391,12 @@ impl Kernel {
         }
         a.d[6] = r.d[6];
         *r = a;
-        self.film_act(h, code, audio, was, r);
+        self.film_act(h, code, audio, was, frozen, r);
         self.film_signals(h, 0);
         Out::Done
     }
 
-    fn film_act(&mut self, h: &mut dyn Host, code: u16, audio: bool, was: bool, r: &Regs) {
+    fn film_act(&mut self, h: &mut dyn Host, code: u16, audio: bool, was: bool, frozen: bool, r: &Regs) {
         let k = audio as usize;
         let base = audio_base(h);
         if was && matches!(code, movie::MV_PLAY | movie::MA_PLAY) || was && self.film().unwrap().units[k].play.is_none() {
@@ -436,7 +437,10 @@ impl Kernel {
                 }
             }
             movie::MV_CONTINUE | movie::MA_CONTINUE => {
-                self.film_clock_go(h);
+                // Green Book IX.4.4.4.5: a freeze stops the pictures, not the stream, so its clock ran on
+                if !frozen {
+                    self.film_clock_go(h);
+                }
                 if !audio && self.film().unwrap().feeds[0].started {
                     h.write_u16(FMV + V_CMD, V_CONTINUE);
                 }
@@ -560,6 +564,11 @@ impl Kernel {
         }
         let slow = if (2..=8).contains(&p.speed) { p.speed as u64 } else { 1 };
         Some((scr + h.cycles().saturating_sub(at) * CLOCK_HZ / Self::clock_rate(h) / slow) & CLOCK_MASK)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn film_test_clock(&mut self, h: &dyn Host, scr: u64) {
+        self.film_mut().feeds[0].clock = Some((scr, h.cycles()));
     }
 
     fn synced(&self) -> bool {
