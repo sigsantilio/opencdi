@@ -2620,6 +2620,32 @@ fn both_halves_share_one_module_and_give_their_memory_back() {
     assert_eq!(k.mem.total_free(), before);
 }
 
+// Green Book IX.4.4.4.5: the stream goes on during a freeze, a pause holds it.
+#[test]
+fn a_freeze_keeps_the_film_clock_running_and_a_pause_holds_it() {
+    let (mut h, mut k) = started_with_film();
+    let v = open_name(&mut h, &mut k, "/mv").unwrap();
+    let mut call = |h: &mut TestHost, k: &mut Kernel, set: u32, f: u16, d: [u32; 5], a1: u32| {
+        let mut r = Regs::default();
+        r.d[..2].copy_from_slice(&[v, f as u32]);
+        r.d[2..7].copy_from_slice(&d);
+        r.a[1] = a1;
+        assert!(matches!(k.call(h, k.cur.unwrap(), set as u16, &mut r), Out::Done), "{f:X}: {:X}", r.d[1]);
+        r.d[0]
+    };
+    h.write_u32(0x7100 + 6, 0x7100);
+    let map = call(&mut h, &mut k, 0x8D, 0x130, [1, 0, 0, 0, 0], 0) & 0xFFFF;
+    call(&mut h, &mut k, 0x8E, 0x10E, [map, 0, 0, 0, 0xFFFF], 0x7100);
+    for (stop, runs) in [(0x106, true), (0x10D, false)] {
+        k.film_test_clock(&h, 1000);
+        call(&mut h, &mut k, 0x8E, stop, [map, 0, 0, 0, 0], 0);
+        h.bus.cycles += 1_500_000;
+        call(&mut h, &mut k, 0x8E, 0x105, [map, 0, 0, 0, 0], 0);
+        let now = k.film_clock(&h, 0).unwrap();
+        assert_eq!(now > 1500, runs, "{stop:X}: {now}");
+    }
+}
+
 #[test]
 fn a_library_call_answered_by_a_cartridge_driver_returns_as_the_library_does() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
