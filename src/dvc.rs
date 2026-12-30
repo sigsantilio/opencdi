@@ -1330,7 +1330,7 @@ impl Dvc {
         self.impeg_regs[IMPEG_ATT..IMPEG_ATT + 4].fill(0x3F);
     }
 
-    // Gains (LL, LR, RR, RL) of the cartridge's attenuator, bytes in register order LL, LR, RL, RR (inferred from the straight 0, mute, mute, 0 written at Play); None while straight through.
+    // Gains (LL, LR, RR, RL) of the cartridge's attenuator; None while straight through. IMPEG bytes are LL, LR, RL, RR, VMPEG bytes RR, LR, RL, LL (inferred from The Lost Ride's right-to-both setting, heard on both sides on the 490).
     pub fn audio_gains(&self) -> Option<[f32; 4]> {
         let g = if self.impeg {
             let r = &self.impeg_regs[IMPEG_ATT..IMPEG_ATT + 4];
@@ -1344,7 +1344,7 @@ impl Dvc {
         if g[0] == 1.0 && g[1] == 0.0 && g[2] == 0.0 && g[3] == 1.0 {
             return None;
         }
-        Some([g[0], g[1], g[3], g[2]])
+        Some(if self.impeg { [g[0], g[1], g[3], g[2]] } else { [g[3], g[1], g[0], g[2]] })
     }
 
     // DSP host write: index 1 with a target in 0x90..0x93 starts an attenuation upload, then four index 7 bytes follow.
@@ -2797,7 +2797,12 @@ mod attenuation_tests {
             dsp(&mut d, 7, b);
         }
         let g = d.audio_gains().unwrap();
-        assert!((g[0] - 0.316_227_77).abs() < 1e-4 && g[1] == 0.0 && g[2] == 1.0 && g[3] == 0.0);
+        assert!((g[2] - 0.316_227_77).abs() < 1e-4 && g[1] == 0.0 && g[0] == 1.0 && g[3] == 0.0);
+        dsp(&mut d, 1, 0x93);
+        for b in [0x00, 0x80, 0x00, 0x80] {
+            dsp(&mut d, 7, b);
+        }
+        assert_eq!(d.audio_gains(), Some([0.0, 0.0, 1.0, 1.0]));
     }
 }
 
