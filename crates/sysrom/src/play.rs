@@ -135,9 +135,14 @@ impl Kernel {
         if self.plays.iter().any(|p| p.path == pi) {
             return Out::Err(E_NOTRDY);
         }
-        let Some(Dev::Cd { e, pos }) = self.io.paths[pi].as_ref().map(|p| p.dev.clone()) else { return Out::Err(E_BPNUM) };
-        self.log(&format!("f={} l={} start play lbn {} pcb {:06X}", h.field() + 1, h.scanline(), e.lbn + pos / 2048, r.a[0]));
-        self.plays.push(Play { pid: ci as u16, pcb: r.a[0], path: pi, lbn: e.lbn + pos / 2048, start: e.lbn + pos / 2048, next_due: Self::first_sector(h), filled: HashMap::new(), counted: h.read_u32(r.a[0] + 4) != 0, kind: Sector::Skipped });
+        // observed (CD-i Demonstration Disc on the 220): a play on the raw disc path counts its position from the disc's start
+        let lbn = match self.io.paths[pi].as_ref().map(|p| &p.dev) {
+            Some(Dev::Cd { e, pos }) => e.lbn + pos / 2048,
+            Some(Dev::CdRaw { pos }) => pos / 2048,
+            _ => return Out::Err(E_BPNUM),
+        };
+        self.log(&format!("f={} l={} start play lbn {lbn} pcb {:06X}", h.field() + 1, h.scanline(), r.a[0]));
+        self.plays.push(Play { pid: ci as u16, pcb: r.a[0], path: pi, lbn, start: lbn, next_due: Self::first_sector(h), filled: HashMap::new(), counted: h.read_u32(r.a[0] + 4) != 0, kind: Sector::Skipped });
         // The call takes 43 to 44 lines there, 36 to 38 with a cartridge, 15 on the 220
         if h.mono4() {
             self.extra_lines += if self.cart.is_some() { 23 } else { 28 };
@@ -183,8 +188,10 @@ impl Kernel {
 
     // The file position moves to the sector after the last one played (Green Book VII.2.2.3, SS_Play).
     fn end_play_position(&mut self, p: &Play) {
-        if let Some(Dev::Cd { e, pos }) = self.io.paths.get_mut(p.path).and_then(|x| x.as_mut()).map(|x| &mut x.dev) {
-            *pos = (p.lbn - e.lbn) * 2048;
+        match self.io.paths.get_mut(p.path).and_then(|x| x.as_mut()).map(|x| &mut x.dev) {
+            Some(Dev::Cd { e, pos }) => *pos = (p.lbn - e.lbn) * 2048,
+            Some(Dev::CdRaw { pos }) => *pos = p.lbn.wrapping_mul(2048),
+            _ => {}
         }
     }
 
