@@ -576,7 +576,13 @@ impl Ciap {
         match v {
             0x0094 => (self.running, self.q_mode) = (true, true),
             0x00C4 => (self.running, self.q_mode) = (true, false),
-            0x0100 => (self.running, self.q_mode, self.asel, self.selecting) = (false, false, false, false),
+            0x0100 => {
+                // A drive that was delivering stops at once, so its status report is not left for a later sector period.
+                if self.running && self.drive_active && self.start_delay == 0 {
+                    (self.drive_active, self.drive_stopped) = (false, true);
+                }
+                (self.running, self.q_mode, self.asel, self.selecting) = (false, false, false, false);
+            }
             0x0044 => (self.running, self.q_mode) = (true, true),
             0x0080 => self.running = true,
             0x0010 => self.q_mode = true,
@@ -662,6 +668,16 @@ mod tests {
         c.tick(period, period, &mut None, &mut CdiAudio::new());
         assert!(c.drive_active && !c.drive_stopped);
         c.tick(period, period, &mut None, &mut CdiAudio::new());
+        assert!(!c.drive_active && c.drive_stopped);
+    }
+
+    #[test]
+    fn a_delivering_drive_stops_with_the_stop_command() {
+        let mut c = Ciap::default();
+        c.write_reg(REG_CCR, 0x0094, 0);
+        c.drive(super::super::ikat::DriveEvent::Seek(13));
+        c.start_delay = 0;
+        c.write_reg(REG_CCR, 0x0100, 0);
         assert!(!c.drive_active && c.drive_stopped);
     }
 
