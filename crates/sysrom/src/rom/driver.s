@@ -43,6 +43,8 @@ A_STOP    equ 1
 A_ARM     equ 2
 * a timer interrupt each 10 ms during a play
 TICKS     equ 55
+PACKWORK  equ 430
+TURNWORK  equ 257
 SINGLE    equ $7FFFFFFF
 SECV      equ 2324
 SECA      equ 2304
@@ -1221,7 +1223,7 @@ irq       movem.l d2-d7/a1/a4-a5,-(sp)
           tst.b H_PLAY(a3)
           beq.s .sound
           move.w d7,-(sp)
-          bsr.s pictures
+          bsr pictures
           move.w (sp)+,d7
 .sound    lea S_AUD(a2),a3
           tst.b H_PLAY(a3)
@@ -1245,7 +1247,14 @@ irq       movem.l d2-d7/a1/a4-a5,-(sp)
           btst #8,d6
           beq.s .out
           bsr feed
-.out      movem.l (sp)+,d2-d7/a1/a4-a5
+.out      move.w d6,d0
+          or.w d7,d0
+          btst #8,d0
+          beq.s .idle
+* and for a timer turn
+          move.w #TURNWORK,d0
+.work     dbra d0,.work
+.idle     movem.l (sp)+,d2-d7/a1/a4-a5
           moveq #0,d1
           rts
 
@@ -1535,7 +1544,10 @@ feed      tst.b H_PLAY(a3)
           bra.s .free
 .audio    move.w #C_DMA,A_CMD
           andi.w #$FFF6,H_STAT(a3)
-.free     move.l a5,d0
+* as long as the original takes for a pack (Lost Eden's polling loop with both ROMs)
+.free     move.w #PACKWORK,d0
+.work     dbra d0,.work
+          move.l a5,d0
           beq.s .loop
 * the play buffer is free again and its signal goes
           bclr #0,(a5)
