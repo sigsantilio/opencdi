@@ -20,8 +20,11 @@ pub const E_ILLARG: u16 = 0xCB;
 pub const E_EVNTID: u16 = 0xA7;
 pub const E_EVNF: u16 = 0xA8;
 pub const E_EVBUSY: u16 = 0xA9;
-pub const E_UNID: u16 = 0xB9;
+// observed (fmvdemo on both boards): a line table id that was never given out
+pub const E_UNID: u16 = 0x0604;
 pub const E_IDFULL: u16 = 0xB8;
+// observed (590 display table calls in the logs of both boards): a row, entry or count outside the table
+pub const E_DCPRM: u16 = 0x0600;
 pub const E_ABORT: u16 = 0x060A;
 // A second path claiming the video device is refused with this error.
 pub const E_VIDOWNED: u16 = 0xE7;

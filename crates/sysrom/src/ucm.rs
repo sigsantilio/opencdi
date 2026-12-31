@@ -129,7 +129,6 @@ pub struct Ucm {
     pub fcts: Vec<Fct>,
     pub lcts: Vec<Lct>,
     pub next_fct: u16,
-    pub next_lct: u16,
     pub ssig: Option<(u16, u16, u32)>,
     pub sig_due: Vec<(u64, u16, u16)>,
     pub pt_sig: Option<(u16, u16)>,
@@ -592,7 +591,8 @@ impl Kernel {
                         for (a, n) in got {
                             self.mem.free(a, n);
                         }
-                        return Out::Err(E_MEMFUL);
+                        // observed (HAL90 on the 220): no plane memory left for a drawmap
+                        return Out::Err(if color == 0 { E_MEMFUL } else { E_NORAM });
                     };
                     for i in 0..b.1 {
                         h.write_u8(b.0 + i, 0);
@@ -740,7 +740,7 @@ impl Kernel {
                     return Out::Err(0x0600);
                 }
                 if start + n > f.len {
-                    return Out::Err(E_ILLPRM);
+                    return Out::Err(E_DCPRM);
                 }
                 for k in 0..n {
                     let v = h.read_u32(r.a[0] + k * 4);
@@ -762,7 +762,7 @@ impl Kernel {
                 let f = self.ucm.fcts[i].clone();
                 let n = r.d[4] & 0xFFFF;
                 if n >= f.len {
-                    return Out::Err(E_ILLPRM);
+                    return Out::Err(E_DCPRM);
                 }
                 let at = f.addr + n * 4;
                 if sub == 3 {
@@ -799,11 +799,8 @@ impl Kernel {
                         h.write_u32(addr + row * ROW_BYTES + s * 4, NOP);
                     }
                 }
-                if self.ucm.next_lct == 0 {
-                    self.ucm.next_lct = 1;
-                }
-                let id = self.ucm.next_lct;
-                self.ucm.next_lct += 1;
+                // observed (line tables of 32 logs on both boards): the lowest number that is free
+                let id = (1..).find(|&n| self.ucm.lcts.iter().all(|l| l.id != n)).unwrap();
                 self.log(&format!("f={} CrLCT id {id} plane {plane} at {addr:06X} rows {all}", h.field() + 1));
                 self.ucm.lcts.push(Lct { id, plane, addr, rows, high });
                 r.d[0] = (r.d[0] & 0xFFFF_0000) | id as u32;
@@ -828,6 +825,8 @@ impl Kernel {
             0x0B => {
                 if let Some(i) = self.lct_idx(r.d[3]) {
                     let l = self.ucm.lcts.remove(i);
+                    // the number may come back for another table, which no field table is linked to
+                    self.ucm.fcts.iter_mut().filter(|f| f.lct == Some(l.id)).for_each(|f| f.lct = None);
                     self.log(&format!("f={} DlLCT id {} at {:06X}", h.field() + 1, l.id, l.addr));
                     self.mem.free(l.addr, l.all_rows() * ROW_BYTES);
                 }
@@ -934,7 +933,7 @@ impl Kernel {
                 let l = self.ucm.lcts[i].clone();
                 let (row, col) = (l.row(r.d[4] & 0xFFFF), r.d[5] & 0xFFFF);
                 if (r.d[4] & 0xFFFF) / 2 >= l.rows || col >= TITLE_COLUMNS {
-                    return Out::Err(E_ILLPRM);
+                    return Out::Err(E_DCPRM);
                 }
                 let v = h.read_u32(Self::row_addr(&l, row) + col * 4);
                 // A link to a row in the second plane reads back with the plane's address bit.
@@ -948,9 +947,10 @@ impl Kernel {
                 let (first, col) = (r.d[4] & 0xFFFF, r.d[5] & 0xFFFF);
                 // Green Book VII DC_RdLCT: buffer line n comes from the row of line n
                 let row = |k: u32| if sub == 0x07 { l.row(first + k) } else { first + k };
-                let end = if sub == 0x07 { l.rows * 2 } else { l.all_rows() };
-                if col >= TITLE_COLUMNS || (sub != 0x1C && first >= end) {
-                    return Out::Err(E_ILLPRM);
+                // observed (Mutant Rampage f=1447, 0x1E0 lines): row 0xF0 is outside, the spare last row does not count
+                let end = if sub == 0x07 { l.rows * 2 } else { l.all_rows() - 1 - l.high as u32 };
+                if col >= TITLE_COLUMNS || first >= end || (sub == 0x1C && r.d[6] & 0xFFFF == 0) {
+                    return Out::Err(E_DCPRM);
                 }
                 let ncols = (r.d[7] & 0xFFFF).clamp(1, TITLE_COLUMNS - col);
                 for k in 0..(r.d[6] & 0xFFFF).min(end.saturating_sub(first)) {
@@ -997,7 +997,7 @@ impl Kernel {
                 let f = self.ucm.fcts[i].clone();
                 let (start, n) = (r.d[4] & 0xFFFF, r.d[5] & 0xFFFF);
                 if n == 0 || start + n > f.len {
-                    return Out::Err(E_ILLPRM);
+                    return Out::Err(E_DCPRM);
                 }
                 for k in 0..n {
                     let v = h.read_u32(f.entry(0, start + k));
@@ -1011,7 +1011,7 @@ impl Kernel {
                 let l = self.ucm.lcts[i].clone();
                 let (first, col) = (r.d[4] & 0xFFFF, r.d[5] & 0xFFFF);
                 if col >= TITLE_COLUMNS || first / 2 >= l.rows {
-                    return Out::Err(E_ILLPRM);
+                    return Out::Err(E_DCPRM);
                 }
                 let ncols = (r.d[7] & 0xFFFF).clamp(1, TITLE_COLUMNS - col);
                 for k in 0..(r.d[6] & 0xFFFF) {

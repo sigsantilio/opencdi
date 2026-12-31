@@ -182,7 +182,7 @@ st_struct!(Lct { id, plane, addr, rows, high });
 st_struct!(SoundMap { desc });
 st_struct!(MapOut { idx, group, due, left, asy, pid, signalled });
 st_struct!(Gc { hit, pos, position, color, on, pattern });
-st_struct!(Ucm { gc, fcts, lcts, next_fct, next_lct, ssig, sig_due, pt_sig, pt_last, pt_org, maps, map_out, map_pending, drawmaps, intl });
+st_struct!(Ucm { gc, fcts, lcts, next_fct, ssig, sig_due, pt_sig, pt_last, pt_org, maps, map_out, map_pending, drawmaps, intl });
 st_struct!(Play { pid, pcb, path, lbn, start, next_due, filled, counted, kind });
 st_struct!(Cdda { block, lba, left, next_due });
 st_struct!(TrapBind { entry, a6, block, answered });
