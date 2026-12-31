@@ -138,7 +138,11 @@ S_VTAB    equ S_PLACE+8
 S_ATAB    equ S_VTAB+MD_HEAD+16*64
 * lines and pixels of the window last placed, as the chip takes them
 S_SIZE    equ S_ATAB+MD_HEAD+16*32
-STATIC    equ S_SIZE+4
+* the sound rests with the pictures, so an empty sound decoder is no event: bit 0 a pause, bit 7 a speed without sound
+S_QUIET   equ S_SIZE+4
+* the process that waits for the next picture
+S_WAKE    equ S_SIZE+6
+STATIC    equ S_SIZE+8
 
 entries   dc.w init,noio,noio,getstat,setstat,term,0
 
@@ -554,7 +558,13 @@ play      bsr getmap
           tst.w H_AUD(a3)
           bne.s .sound
           move.l R_D5(a5),d0
-          btst #3,MD_TYPE(a0)
+          beq.s .rate
+          bsr synced
+          sne d0
+          andi.b #$80,d0
+          or.b d0,S_QUIET(a2)
+          move.l R_D5(a5),d0
+.rate     btst #3,MD_TYPE(a0)
           beq.s .speed
           move.l #SINGLE,d0
 .speed    move.l d0,H_SPEED(a3)
@@ -569,7 +579,8 @@ play      bsr getmap
           bsr place
           moveq #W_PLAY,d0
           bra linger
-.sound    move.w #TICKS,V_TIMER
+.sound    clr.b S_QUIET(a2)
+          move.w #TICKS,V_TIMER
           move.w #A_STOP,A_CMD
           move.w MD_STREAM(a0),A_STREAM
           move.w #A_ARM,A_CMD
@@ -941,8 +952,16 @@ halt      tst.b H_PLAY(a3)
           beq.s .clock
           st H_FRZ(a3)
           bra.s .chip
-.clock    bsr.s synced
+.clock    bsr.s onemore
+          tst.b H_PLAY(a3)
+          beq.s .out
+          bsr.s synced
           sne d5
+          tst.w H_AUD(a3)
+          sne d6
+          or.b d5,d6
+          andi.b #1,d6
+          or.b d6,S_QUIET(a2)
           bsr.s stopclock
           tst.b d5
           beq.s .chip
@@ -956,6 +975,19 @@ halt      tst.b H_PLAY(a3)
           move.w #C_PAUSE,V_CMD
 .out      moveq #0,d1
           rts
+
+* a pause comes after the next picture, or after 0.35 s without one (call logs of both boards)
+onemore   tst.w H_AUD(a3)
+          bne.s .out
+          tst.b H_START(a3)
+          beq.s .out
+          movem.l d0-d1/a0-a1,-(sp)
+          move.w 8(a1),S_WAKE(a2)
+          move.l #$80000059,d0
+          os9 F_Sleep
+          clr.w S_WAKE(a2)
+          movem.l (sp)+,d0-d1/a0-a1
+.out      rts
 
 stopclock bsr clock
           beq.s .none
@@ -1031,7 +1063,13 @@ chspeed   tst.b H_PLAY(a3)
           clr.b S_HOLDON(a2)
           clr.w H_BUSY(a3)
           bra jump
-.take     bsr clock
+.take     tst.l d2
+          beq.s .normal
+          bsr synced
+          sne d0
+          andi.b #$80,d0
+          or.b d0,S_QUIET(a2)
+.normal   bsr clock
           beq.s .none
           move.l d0,H_SCR(a3)
           move.l A_CLOCK,H_AT(a3)
@@ -1040,7 +1078,7 @@ chspeed   tst.b H_PLAY(a3)
           move.l d2,MD_SPEED(a0)
           clr.b S_HOLDON(a2)
           tst.l d2
-          bmi.s .out
+          bmi.s .scan
           move.l R_A1(a5),d0
           beq.s .same
           move.l d0,H_NEXT(a3)
@@ -1051,6 +1089,11 @@ chspeed   tst.b H_PLAY(a3)
           move.w #C_CONT,V_CMD
 .out      moveq #0,d1
           rts
+* no more pictures until the title asks for one (Star Trek II)
+.scan     tst.b H_START(a3)
+          beq.s .out
+          move.w #C_PAUSE,V_CMD
+          bra.s .out
 
 next      tst.b H_PLAY(a3)
           beq bmode
@@ -1280,6 +1323,10 @@ irq       movem.l d2-d7/a1/a4-a5,-(sp)
           beq.s .feed
           move.w d7,d4
           andi.w #$1F,d4
+          tst.b S_QUIET(a2)
+          beq.s .heard
+          bclr #3,d4
+.heard    tst.w d4
           beq.s .poll
           moveq #0,d5
           bsr report
@@ -1350,7 +1397,13 @@ pictures  moveq #0,d4
           move.w #$072F,V_IER
 .field
           clr.b H_BUSY(a3)
-          move.l A_CLOCK,H_SEEN(a3)
+          moveq #0,d0
+          move.w S_WAKE(a2),d0
+          beq.s .seen
+          clr.w S_WAKE(a2)
+          moveq #1,d1
+          os9 F_Send
+.seen     move.l A_CLOCK,H_SEEN(a3)
           tst.b S_PLACE(a2)
           beq.s .size
           bsr place
@@ -1551,7 +1604,22 @@ feed      tst.b H_PLAY(a3)
 .whole    movea.l H_DATA(a3),a4
           adda.l H_POS(a3),a4
 * a4 = the pack, d5 = its size, a5 = its play buffer or 0
-.pack     cmpi.l #$1BA,(a4)
+.pack     tst.w H_AUD(a3)
+          beq.s .check
+          tst.b S_QUIET(a2)
+          bpl.s .check
+* no sound at another speed than normal, but its buffers go on; after it the sound starts anew
+          tst.b S_VID+H_PLAY(a2)
+          beq.s .anew
+          tst.l S_VID+H_SPEED(a2)
+          bne .free
+.anew     clr.b S_QUIET(a2)
+          clr.b H_CLKON(a3)
+          move.w #A_STOP,A_CMD
+          bsr playmap
+          move.w MD_STREAM(a0),A_STREAM
+          move.w #A_ARM,A_CMD
+.check    cmpi.l #$1BA,(a4)
           bne.s .go
           move.b 4(a4),d0
           andi.b #$F0,d0
@@ -1598,6 +1666,7 @@ feed      tst.b H_PLAY(a3)
           bra.s .free
 .audio    move.w #C_DMA,A_CMD
           andi.w #$FFF6,H_STAT(a3)
+          clr.b S_QUIET(a2)
 * as long as the original takes for a pack (Lost Eden's polling loop with both ROMs)
 .free     move.w #PACKWORK,d0
 .work     dbra d0,.work
