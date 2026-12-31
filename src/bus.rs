@@ -135,7 +135,7 @@ impl CdiBus {
     pub fn reset_system(&mut self) {
         if let Some(m) = self.mono4.as_deref_mut() {
             m.reset();
-            m.ikat.set_disc_present(self.cdrom.is_some());
+            m.ikat.set_disc_present(self.cdrom.is_some(), self.cdrom.as_ref().is_some_and(|c| c.disc_type == 0x20));
         }
         self.mcd212.reset();
         self.mcd212.plane_a[0..8].copy_from_slice(&self.rom[0..8]);
@@ -293,7 +293,7 @@ impl CdiBus {
         self.cdrom = Some(cd);
         self.slave.set_disc_inserted(true, is_bridge);
         if let Some(m) = self.mono4.as_deref_mut() {
-            m.ikat.set_disc_present(true);
+            m.ikat.set_disc_present(true, is_bridge);
         }
         Ok(())
     }
@@ -307,7 +307,7 @@ impl CdiBus {
         self.cdic.disc_command = 0;
         self.slave.notify_disc_swapped(is_bridge);
         if let Some(m) = self.mono4.as_deref_mut() {
-            m.ikat.set_disc_present(true);
+            m.ikat.set_disc_present(true, is_bridge);
             (m.ciap.drive_active, m.ciap.byteswap) = (false, false);
         }
         Ok(())
