@@ -1092,10 +1092,13 @@ impl Dvc {
         if offset == 0x24 {
             self.set_fma_word(0x24, 0x0004); // HF2 flag ready
         }
-        if offset == 0x10 {
+        // The clock is read in two halves: IMPEG takes both at the low half, which its driver reads first, VMPEG at the high half.
+        if offset == if self.impeg { 0x12 } else { 0x10 } {
             self.set_fma_word(0x12, self.dclk as u16);
         }
-        self.set_fma_word(0x10, (self.dclk >> 16) as u16);
+        if !self.impeg || offset == 0x12 {
+            self.set_fma_word(0x10, (self.dclk >> 16) as u16);
+        }
         let stream = self.get_fma_word(FMA_STREAM) & 0xF;
         self.set_fma_word(0x0A, stream);
         if self.audio_enabled {
@@ -2986,6 +2989,22 @@ mod trick_and_sync_tests {
         d.reset();
         assert_eq!(d.get_fmv_word(0x5C), 0);
         assert_eq!(d.get_fmv_word(0x0C), 0);
+    }
+
+    #[test]
+    fn both_halves_of_the_clock_belong_together_in_the_cartridge_read_order() {
+        for (impeg, base, order) in [(true, 0xE04210, [2, 0]), (false, 0xE03010, [0, 2])] {
+            let mut d = Dvc::new();
+            d.impeg = impeg;
+            for clock in [0x0001_FFF0u32, 0x0002_0010, 0x0123_4567] {
+                let mut halves = [0u16; 2];
+                for half in order {
+                    d.dclk = clock + if half == order[0] { 0 } else { 0x1_0000 };
+                    halves[half as usize / 2] = d.read_word(base + half);
+                }
+                assert_eq!((halves[0] as u32) << 16 | halves[1] as u32, clock);
+            }
+        }
     }
 
     #[test]
