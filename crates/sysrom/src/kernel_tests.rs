@@ -2642,7 +2642,7 @@ ma        dc.b \"/ma\",0
     let (mut h, mut k) = boot_with(&code, &[]);
     h.bus.dvc = vec![0; 0x20_0000];
     h.bus.dvc[0x14_0000..0x18_0000].copy_from_slice(&crate::rom::build(false).unwrap());
-    assert_eq!(k.scan_cartridge(&mut h), 7);
+    assert_eq!(k.scan_cartridge(&mut h), 8);
     assert!(k.mem.alloc(0x90, 0x78000).is_some());
     h.write_u16(0x7000, 0);
     k.try_start(&mut h);
@@ -2686,4 +2686,33 @@ fn a_library_call_answered_by_a_cartridge_driver_returns_as_the_library_does() {
     assert_eq!(answer(0x2A, 0, 8, 0, 0), 0);
     let plain = Regs { pc: 0x500, ..Regs::default() };
     assert_eq!(k.cio_result(&mut h, ci, plain).pc, 0x500);
+}
+
+#[test]
+fn the_c_library_reads_a_directory() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[("ONE.DAT;1", b"1"), ("AVSEQ01.DAT;1", b"2")]);
+    k.try_start(&mut h);
+    let ci = k.cur.unwrap();
+    let base = k.mem.alloc(0, 0x400).unwrap().0;
+    b"/cd/\0/cd/none\0".iter().enumerate().for_each(|(i, b)| h.write_u8(base + i as u32, *b));
+    let mut call = |h: &mut TestHost, func: u16, d0: u32| {
+        let mut r = Regs::default();
+        (r.d[0], r.a[7]) = (d0, base + 0x200);
+        assert!(matches!(k.cio_call(h, ci, func, &mut r), crate::kernel::Out::Done));
+        r.d[0]
+    };
+    assert_eq!(call(&mut h, 0x2D, base + 5), 0, "no such directory");
+    let d = call(&mut h, 0x2D, base);
+    assert_ne!(d, 0);
+    let mut names = Vec::new();
+    for _ in 0..9 {
+        match call(&mut h, 0x2E, d) {
+            0 => break,
+            e => names.push(crate::kernel::cstr(&mut h, e + 8, 32)),
+        }
+    }
+    assert!(names.starts_with(&[".".into(), "..".into()]) && names.ends_with(&["ONE.DAT;1".into(), "AVSEQ01.DAT;1".into()]), "{names:?}");
+    assert_eq!(call(&mut h, 0x2F, d), 0);
+    assert_ne!(call(&mut h, 0x2E, d), 0, "from the start again");
+    assert_eq!((call(&mut h, 0x2C, d), call(&mut h, 0x2C, d), call(&mut h, 0x2E, d)), (0, u32::MAX, 0));
 }

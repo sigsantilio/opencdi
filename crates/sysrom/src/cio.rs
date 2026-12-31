@@ -282,6 +282,7 @@ impl Kernel {
                 Out::Done
             }
             0x00 | 0x04..=0x06 | 0x08 | 0x09 | 0x0F | 0x11 | 0x12 | 0x14..=0x16 => self.cio_stream(h, ci, func, r),
+            0x2C..=0x2F => self.cio_dir(h, ci, func, r),
             // a function of the library that is not here fails to its caller; the title's stubs follow each other, so it may not go on after the trap
             0x00..=0x45 => {
                 self.log(&format!("cio {func:02X} is not supported"));
@@ -290,6 +291,66 @@ impl Kernel {
             }
             _ => Out::Err(E_UNKSVC),
         }
+    }
+
+    // closedir, opendir, readdir and rewinddir: the records as they are on the disc; a title takes the name 8 bytes into the entry (Super Game 300)
+    fn cio_dir(&mut self, h: &mut dyn Host, ci: usize, func: u16, r: &mut Regs) -> Out {
+        const ENTRY: u32 = 12;
+        const NAME: u32 = ENTRY + 8;
+        let mut x = *r;
+        if func == 0x2D {
+            (x.a[0], x.d[0]) = (r.d[0], 0x81);
+            r.d[0] = 0;
+            if matches!(self.io_call(h, ci, 0x84, &mut x), Out::Done) {
+                r.d[0] = self.cio_alloc(h, ci, NAME + 256);
+                if r.d[0] != 0 {
+                    h.write_u32(r.d[0], x.d[0] & 0xFFFF);
+                }
+            }
+            return Out::Done;
+        }
+        let dir = r.d[0];
+        if !self.srq_blocks.iter().any(|b| b.0 == ci && b.1 == dir) {
+            r.d[0] = if func == 0x2E { 0 } else { 0xFFFF_FFFF };
+            return Out::Done;
+        }
+        x.d[0] = h.read_u32(dir);
+        r.d[0] = 0;
+        match func {
+            0x2C => {
+                let _ = self.io_call(h, ci, 0x8F, &mut x);
+                self.cio_free(dir);
+            }
+            0x2F => h.write_u32(dir + 4, 0),
+            _ => loop {
+                let pos = h.read_u32(dir + 4);
+                (x.d[1], x.a[0]) = (33, dir + NAME);
+                let (mut seek, path) = (x, x.d[0]);
+                seek.d[1] = pos;
+                if !matches!(self.io_call(h, ci, 0x88, &mut seek), Out::Done) || !matches!(self.io_call(h, ci, 0x89, &mut x), Out::Done) || x.d[1] < 33 {
+                    break;
+                }
+                let (len, name) = (h.read_u8(dir + NAME) as u32, h.read_u8(dir + NAME + 32) as u32);
+                // ISO 9660: a record never crosses a sector's end, zeros fill the rest
+                h.write_u32(dir + 4, if len == 0 { (pos / 2048 + 1) * 2048 } else { pos + len });
+                (x.d[0], x.d[1]) = (path, name);
+                if len == 0 {
+                    continue;
+                }
+                let extent = h.read_u32(dir + NAME + 6);
+                h.write_u32(dir + ENTRY, extent);
+                if !matches!(self.io_call(h, ci, 0x89, &mut x), Out::Done) {
+                    break;
+                }
+                // The first two records, named 0 and 1 on the disc, are `.` and `..`
+                let dots = if name == 1 && h.read_u8(dir + NAME) < 2 { h.read_u8(dir + NAME) as u32 + 1 } else { 0 };
+                (0..dots).for_each(|k| h.write_u8(dir + NAME + k, b'.'));
+                h.write_u8(dir + NAME + name.max(dots), 0);
+                r.d[0] = dir + ENTRY;
+                break;
+            },
+        }
+        Out::Done
     }
 
     // C streams, without a buffer: a stream is a block of its own that holds the path number

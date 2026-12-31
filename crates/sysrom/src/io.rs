@@ -544,7 +544,10 @@ impl Kernel {
                 if self.io.remount && !h.mono4() {
                     self.extra_lines += DISC_TABLE_LINES + 59;
                 }
-                match vol.lookup(h, None, &p) {
+                // OS-9 Technical Manual, I$Open: mode bit 7 opens a directory, here the disc's top one
+                let top = p.is_empty() && r.d[0] & 0x80 != 0;
+                let found = if top { Some(DirEntry { name: String::new(), lbn: vol.root_lbn, size: vol.root_size, dir: true }) } else { vol.lookup(h, None, &p) };
+                match found {
                     Some(e) => {
                         // It is read itself, its place comes from the path table
                         self.extra_lines += match e.dir {

@@ -82,6 +82,11 @@ pub fn list(d: &mut dyn Disc, lbn: u32, size: u32) -> Vec<DirEntry> {
     out
 }
 
+// Names match in any case, and the `;1` that ends a bridge disc's names may be left out (Star Trek II, Super Game 300)
+fn same_name(on_disc: &str, asked: &str) -> bool {
+    on_disc.eq_ignore_ascii_case(asked) || on_disc.split_once(';').is_some_and(|(n, _)| n.eq_ignore_ascii_case(asked))
+}
+
 // A path without `.` and `..` names (OS-9 Technical Manual, path lists); the top directory is its own parent
 pub fn plain(path: &str) -> String {
     let dots = |p: &str| !p.is_empty() && p.bytes().all(|b| b == b'.');
@@ -105,7 +110,7 @@ impl Volume {
         let (mut lbn, mut size) = dir.unwrap_or((self.root_lbn, self.root_size));
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
         for (i, part) in parts.iter().enumerate() {
-            let e = list(d, lbn, size).into_iter().find(|e| e.name.eq_ignore_ascii_case(part))?;
+            let e = list(d, lbn, size).into_iter().find(|e| same_name(&e.name, part))?;
             if i + 1 == parts.len() {
                 return Some(e);
             }
@@ -128,7 +133,7 @@ impl Volume {
             },
         };
         let n = size.div_ceil(SECTOR_DATA as u32).max(1);
-        (0..n).find(|&k| list(d, lbn + k, SECTOR_DATA as u32).iter().any(|e| e.name.eq_ignore_ascii_case(name))).unwrap_or(n - 1)
+        (0..n).find(|&k| list(d, lbn + k, SECTOR_DATA as u32).iter().any(|e| same_name(&e.name, name))).unwrap_or(n - 1)
     }
 
     // Reads `len` bytes of a Form 1 file from byte `pos`.
@@ -253,6 +258,7 @@ pub mod tests {
         let v = mount(&mut img).unwrap();
         let e = v.lookup(&mut img, None, &v.application.clone()).unwrap();
         assert_eq!(v.read(&mut img, &e, 0, 7), b"program");
+        assert!(v.lookup(&mut img, None, "cdi_vcd.app").is_some() && v.lookup(&mut img, None, "cdi_vcd").is_none());
     }
 
     #[test]
