@@ -90,7 +90,8 @@ impl Kernel {
         let desc = self.proc_desc(h, ci);
         h.write_u32(self.globals + GLOBAL_PROC, desc);
         // OS-9 Technical Manual (path descriptor PD_PD, PD_MOD, PD_CNT, PD_RGS); a title may keep a1 and send SS_DC to the system path in PD_PD from its vsync service routine.
-        let pi = self.procs[ci].as_ref().and_then(|p| p.paths.get((r.d[0] & 0xFFFF) as usize).copied().flatten());
+        // a request made in system state already names the system path (WEB-i, drawing request 0x51/0x4214 from the module's own routine)
+        let pi = if r.sup { self.sys_pi((r.d[0] & 0xFFFF) as usize) } else { self.procs[ci].as_ref().and_then(|p| p.paths.get((r.d[0] & 0xFFFF) as usize).copied().flatten()) };
         h.write_u16(e.block.0, pi.map_or(0, Self::sys_no));
         h.write_u8(e.block.0 + 2, 1);
         h.write_u8(e.block.0 + 3, 1);
