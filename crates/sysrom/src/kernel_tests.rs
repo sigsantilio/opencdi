@@ -2716,3 +2716,131 @@ fn the_c_library_reads_a_directory() {
     assert_ne!(call(&mut h, 0x2E, d), 0, "from the start again");
     assert_eq!((call(&mut h, 0x2C, d), call(&mut h, 0x2C, d), call(&mut h, 0x2E, d)), (0, u32::MAX, 0));
 }
+
+#[test]
+fn the_c_library_starts_a_program_through_the_callers_function() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    k.try_start(&mut h);
+    let ci = k.cur.unwrap();
+    let base = k.mem.alloc(0, 0x400).unwrap().0;
+    b"cdi_audiopro\0\0  13636194\0\x003\x002\0".iter().enumerate().for_each(|(i, b)| h.write_u8(base + i as u32, *b));
+    let argv = base + 0x100;
+    for (i, v) in [base, base + 14, base + 26, base + 28, 0].into_iter().enumerate() {
+        h.write_u32(argv + i as u32 * 4, v);
+    }
+    let sp = base + 0x300;
+    for (i, v) in [0x1234, argv, 0, 0, 0x200, 8].into_iter().enumerate() {
+        h.write_u32(sp + i as u32 * 4, v);
+    }
+    let mut r = Regs::default();
+    (r.d[0], r.d[1], r.a[7]) = (0x5678, base, sp);
+    assert!(matches!(k.cio_call(&mut h, ci, 0x32, &mut r), crate::kernel::Out::Done));
+    assert_eq!((h.read_u32(r.a[7]), r.d[0], r.d[1]), (0x5678, base, 0x3E));
+    let args: Vec<u32> = (2..8).map(|i| h.read_u32(r.a[7] + i * 4)).collect();
+    assert_eq!(args[1..], [0, 0, 0, 0x200, 8]);
+    let block: String = (0..0x3E).map(|i| format!("{:02X}", h.read_u8(args[0] + i))).collect();
+    // observed (CD-i Demonstration Disc on the 220): the block of this very start
+    assert_eq!(block, "20203133363336313934203320320000FC01000000166364695F617564696F70726F0000000D00000000000000000000000B0000000D0000000000000000");
+    // the function's return pops itself and lands behind the block; LEA 24(A7),A7 leaves the caller's return address on top
+    assert_eq!(h.read_u32(r.a[7] + 4), args[0] + 0x3E);
+    assert_eq!(r.a[7] + 8 + 24, sp);
+}
+
+#[test]
+fn a_named_pipe_carries_bytes_and_signals_its_reader() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    k.try_start(&mut h);
+    let ci = k.cur.unwrap();
+    let base = k.mem.alloc(0, 0x400).unwrap().0;
+    b"/pipe/state\0".iter().enumerate().for_each(|(i, b)| h.write_u8(base + i as u32, *b));
+    let mut call = |h: &mut TestHost, code: u16, d0: u32, d1: u32, d2: u32, a0: u32| {
+        let mut r = Regs::default();
+        (r.d[0], r.d[1], r.d[2], r.a[0]) = (d0, d1, d2, a0);
+        let o = k.io_call(h, ci, code, &mut r);
+        (o, r)
+    };
+    assert!(matches!(call(&mut h, 0x84, 3, 0, 0, base).0, Out::Err(0xD8)), "no such pipe yet");
+    let (_, a) = call(&mut h, 0x83, 3, 3, 0, base);
+    assert!(matches!(call(&mut h, 0x83, 3, 3, 0, base).0, Out::Err(0xDA)), "the name exists");
+    let (_, b) = call(&mut h, 0x84, 3, 0, 0, base);
+    assert_ne!(a.d[0], b.d[0]);
+    assert!(matches!(call(&mut h, 0x89, b.d[0], 5, 0, base + 0x100).0, Out::Block(_)), "the reader waits");
+    assert!(matches!(call(&mut h, 0x8D, b.d[0], 1, 0, base).0, Out::Err(0xF6)));
+    assert!(matches!(call(&mut h, 0x8A, a.d[0], 5, 0, base).0, Out::Done));
+    assert_eq!(call(&mut h, 0x8D, b.d[0], 1, 0, base).1.d[1], 5);
+    let (o, r) = call(&mut h, 0x89, b.d[0], 5, 0, base + 0x100);
+    assert!(matches!(o, Out::Done) && r.d[1] == 5);
+    assert_eq!((0..5).map(|i| h.read_u8(base + 0x100 + i)).collect::<Vec<_>>(), b"/pipe");
+    assert!(matches!(call(&mut h, 0x8F, a.d[0], 0, 0, 0).0, Out::Done));
+    assert!(matches!(call(&mut h, 0x89, b.d[0], 5, 0, base + 0x100).0, Out::Err(0xD3)), "nobody is left to write");
+}
+
+#[test]
+fn the_c_library_reads_values_from_a_string() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    k.try_start(&mut h);
+    let ci = k.cur.unwrap();
+    let base = k.mem.alloc(0, 0x400).unwrap().0;
+    b"64, -7 name 1F\0%d,%hd %s %x\0".iter().enumerate().for_each(|(i, b)| h.write_u8(base + i as u32, *b));
+    let mut r = Regs::default();
+    (r.d[0], r.d[1], r.a[7]) = (base, base + 15, base + 0x200);
+    for i in 0..4 {
+        h.write_u32(base + 0x204 + i * 4, base + 0x100 + i * 16);
+    }
+    assert!(matches!(k.cio_call(&mut h, ci, 0x1A, &mut r), Out::Done));
+    assert_eq!((r.d[0], h.read_u32(base + 0x100), h.read_u16(base + 0x110), h.read_u32(base + 0x130)), (4, 64, 0xFFF9, 0x1F));
+    assert_eq!((0..5).map(|i| h.read_u8(base + 0x120 + i)).collect::<Vec<_>>(), b"name\0");
+    r.d[0] = base + 14;
+    assert!(matches!(k.cio_call(&mut h, ci, 0x1A, &mut r), Out::Done));
+    assert_eq!(r.d[0], 0xFFFF_FFFF, "an empty string");
+}
+
+#[test]
+fn the_math_library_gives_the_logged_results() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    let mut call = |h: &mut TestHost, func: u16, d: [u32; 4]| {
+        let mut r = Regs::default();
+        r.d[..4].copy_from_slice(&d);
+        r.a[0] = 0x9000;
+        let o = k.math_call(h, func, &mut r);
+        (matches!(o, Out::Done), r.d, r.ccr as u32 & 15, r.a[0])
+    };
+    // observed (three programs on the 220): function, operands, result
+    for (func, d, want) in [
+        (0x06u16, [0x41FC_0003u32, 0x3FC9_999A, 0, 0], vec![0x4204_4CCEu32]),
+        (0x0B, [0x427C_0000, 0x4220_0000, 0, 0], vec![0x3FC9_999A]),
+        (0x10, [0x3FE0_0000, 0, 0x3FD2_79A7, 0x4590_331C], vec![0x3FCB_0CB1, 0x74DF_99C8]),
+        (0x11, [0xC1A8_EB24, 0x5C00_0000, 0, 0], vec![0xC1A8_EB24, 0x5E00_0000]),
+        (0x12, [0x3FF8_EB24, 0x5CBE_E3A7, 0x41D0_0000, 0], vec![0x41D8_EB24, 0x5CBE_E3A7]),
+        (0x13, [0x3FFB_B67A, 0xE858_4CAA, 0x4018_0000, 0], vec![0x3FD2_79A7, 0x4590_331C]),
+        (0x1F, [0x23, 0, 0, 0], vec![0x420C_0000]),
+        (0x20, [0x4000_0000, 0, 0, 0], vec![0x41D0_0000, 0]),
+        (0x23, [0x4233_FFFD, 0, 0, 0], vec![0x2C]),
+        (0x24, [0x41A8_EB24, 0x5E00_0000, 0, 0], vec![0x0C75_922F]),
+        (0x28, [0x3E00_0000, 0, 0, 0], vec![0x3000_0000]),
+        (0x2A, [0xC1A8_EB24, 0x5CBE_E3A7, 0, 0], vec![0xC1A8_EB24, 0x5C00_0000, 0xBFD7_DC74, 0xE000_0000]),
+        (0x30, [0x3FF0_0000, 0, 0x3D06_849B, 0x86A1_2B9C], vec![0x3FF8_EB24, 0x5CBE_E3A7]),
+        (0x36, [0x4008_0000, 0, 0x3D06_849B, 0x86A1_2B9C], vec![0x3FFB_B67A, 0xE858_4CAA]),
+    ] {
+        let (ok, got, _, _) = call(&mut h, func, d);
+        assert!(ok);
+        // the original's own rounding may differ in the last bits of a double
+        let near = got[..want.len()].iter().zip(&want).enumerate().all(|(i, (a, b))| if i % 2 == 1 { a.abs_diff(*b) < 8 } else { a == b });
+        assert!(near, "{func:02X}: {:08X?} for {want:08X?}", &got[..want.len()]);
+    }
+    let two = [0x4000_0000, 0, 0x4008_0000, 0];
+    assert_eq!(call(&mut h, 0x14, two).2, 8, "the second is larger");
+    assert_eq!(call(&mut h, 0x14, [two[0], 0, two[0], 0]).2, 4);
+    assert_eq!((call(&mut h, 0x02, [0xFFFF_FFF9, 2, 0, 0]).1[0], call(&mut h, 0x03, [0xFFFF_FFF9, 2, 0, 0]).1[0]), (0xFFFF_FFFD, 0xFFFF_FFFF));
+    assert_eq!((call(&mut h, 0x02, [5, 0, 0, 0]).1[0], call(&mut h, 0x02, [5, 0, 0, 0]).2), (0x7FFF_FFFF, 2));
+    b"-12.5e1x".iter().enumerate().for_each(|(i, b)| h.write_u8(0x9000 + i as u32, *b));
+    let (ok, d, _, a0) = call(&mut h, 0x1A, [0; 4]);
+    assert_eq!((ok, d[0], d[1], a0), (true, 0xC05F_4000, 0, 0x9007));
+    assert!(!call(&mut h, 0x18, [0; 4]).0, "no digit first");
+    let text = |h: &mut TestHost| (0..11).map(|i| h.read_u8(0x9000 + i) as char).collect::<String>();
+    assert_eq!(call(&mut h, 0x1B, [0xFFFF_FFFE, 0, 0, 0]).2, 8);
+    assert_eq!(text(&mut h), "0000000002\0");
+    let (_, d, n, _) = call(&mut h, 0x1E, [0xC05F_4000, 0, 0x0001_0008, 0]);
+    assert_eq!((d[0], n, &text(&mut h)[..5]), (3, 8, "1250\0"));
+    assert!(!call(&mut h, 0x36, [0xC000_0000, 0, 0, 0]).0, "no root of a negative number");
+}
