@@ -437,6 +437,7 @@ impl Kernel {
                 }
                 o
             }
+            crate::math::MATH_TRAP if self.procs[ci].as_ref().is_some_and(|p| p.traps[15].is_none()) => self.math_call(h, call, &mut r),
             1..=15 if self.procs[ci].as_ref().is_some_and(|p| p.traps[trap as usize].is_some()) => self.trap_call(h, ci, trap as usize, call, &mut r),
             _ => {
                 self.log(&format!("f={} unbound trap {trap} function {call:04X} d0={:08X} d1={:08X} a7={:08X}", h.field() + 1, r.d[0], r.d[1], r.a[7]));

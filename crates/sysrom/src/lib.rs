@@ -10,6 +10,7 @@ pub mod host;
 pub mod io;
 pub mod kernel;
 pub mod layout;
+pub mod math;
 pub mod mem;
 pub mod module;
 pub mod nrf;
