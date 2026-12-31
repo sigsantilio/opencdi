@@ -3,6 +3,7 @@
 
 FMV       equ $E04000
 V_SIZE    equ FMV+$02
+V_PRPA    equ FMV+$06
 V_TCSP    equ FMV+$58
 V_TCHM    equ FMV+$5A
 V_PICI    equ FMV+$5C
@@ -553,6 +554,7 @@ play      bsr getmap
 .speed    move.l d0,H_SPEED(a3)
           move.l d0,MD_SPEED(a0)
           st H_ON(a3)
+          move.w #$0F2F,V_IER
           move.w #C_STOP,V_CMD
           move.w MD_STREAM(a0),V_STREAM
           move.w #TICKS,V_TIMER
@@ -1025,6 +1027,7 @@ next      tst.b H_PLAY(a3)
 .first    rts
 jump      move.w #C_STOP,V_CMD
           bsr nofeed
+          move.w #$0F2F,V_IER
           move.l R_A1(a5),d0
           tst.l H_SIZE(a3)
           beq.s .set
@@ -1056,7 +1059,19 @@ status    tst.b H_PLAY(a3)
           bne.s .sound
           move.w MD_LCNTR(a0),(a4)+
           move.l d6,(a4)+
-          move.l H_SPEED(a3),(a4)+
+          tst.b H_START(a3)
+          bne.s .run
+* nothing decoded yet (Green Book, figure IX.8.8); time code and picture number read 0 (test title)
+          moveq #-1,d0
+          move.l d0,(a4)+
+          move.l d0,(a4)+
+          clr.l (a4)+
+          clr.w (a4)+
+          move.w d0,(a4)+
+          move.b d0,(a4)
+          move.l d0,2(a4)
+          bra.s .out
+.run      move.l H_SPEED(a3),(a4)+
           move.l MD_IMGSZ(a0),(a4)+
           move.l MD_TIMECD(a0),(a4)+
           move.w MD_TMPREF(a0),(a4)+
@@ -1260,7 +1275,21 @@ pictures  moveq #0,d4
           bra.s .one
 .all      moveq #0,d5
           btst #1,d4
+          bne.s .shown
+* before the first picture the new values count from the field after the first data
+          tst.b H_START(a3)
+          bne.s .tell
+          btst #11,d6
           beq.s .tell
+          tst.b H_CLKON(a3)
+          beq.s .tell
+          bsr playmap
+          bsr sequence
+          bra.s .tell
+.shown    tst.b H_DRAIN(a3)
+          bne.s .field
+          move.w #$072F,V_IER
+.field
           clr.b H_BUSY(a3)
           move.l A_CLOCK,H_SEEN(a3)
           tst.b S_PLACE(a2)
@@ -1318,16 +1347,28 @@ newsize   bsr playmap
           lsr.w #2,d1
           andi.w #$3FF,d1
           move.w d1,MD_TMPREF(a0)
-          move.w V_SIZE,d0
+* a0 = map: another picture size or rate than the map holds is an event in d4 (Green Book IX.8.2.3.1.25)
+sequence  move.w V_SIZE,d0
           add.w d0,d0
           swap d0
           move.w V_SIZE+2,d0
           add.w d0,d0
           cmp.l MD_IMGSZ(a0),d0
-          beq.s .out
+          beq.s .rate
           move.l d0,MD_IMGSZ(a0)
           ori.w #EV_NIS,d4
+.rate     move.w V_PRPA,d0
+          andi.w #$0F,d0
+          beq.s .out
+          cmpi.w #5,d0
+          bhi.s .out
+          move.b rates-1(pc,d0.w),d0
+          cmp.b MD_PICRT(a0),d0
+          beq.s .out
+          move.b d0,MD_PICRT(a0)
+          ori.w #EV_NIS,d4
 .out      rts
+rates     dc.b 23,24,25,29,30,0
 
 * slow motion waits after a picture, single pictures and scan until the title asks for more
 hold      move.l H_SPEED(a3),d2
@@ -1339,6 +1380,7 @@ hold      move.l H_SPEED(a3),d2
           bhi.s .out
           addq.w #1,d2
           mulu #1800,d2
+          subi.l #900,d2
           add.l A_CLOCK,d2
           move.l d2,S_HOLD(a2)
           st S_HOLDON(a2)
@@ -1425,11 +1467,21 @@ feed      tst.b H_PLAY(a3)
           move.l d2,d1
 .end      sub.l H_POS(a3),d1
           bhi.s .left
-          st H_DRAIN(a3)
           tst.w H_AUD(a3)
           bne.s .none
+          tst.b H_DRAIN(a3)
+          bne.s .none
+* a start code after the last pack, so that the decoder knows its last picture is whole
           move.w #$0F2F,V_IER
-.none     rts
+          lea tail(pc),a4
+          move.l a4,DMA1+$C
+          move.w #TAILWORDS,DMA1+$A
+          move.b #$30,DMA1+4
+          move.b #$12,DMA1+5
+          move.w #$0480,DMA1+6
+          move.w #C_DMA,V_CMD
+.none     st H_DRAIN(a3)
+          rts
 .left     cmp.l d5,d1
           bhs.s .whole
           move.l d1,d5
@@ -1447,6 +1499,9 @@ feed      tst.b H_PLAY(a3)
           move.l d0,d4
           bsr clock
           beq.s .begin
+* scan takes the data as fast as it comes, until the picture is there
+          tst.l H_SPEED(a3)
+          bmi.s .go
           tst.b S_SIX(a2)
           bne.s .early
           tst.w H_AUD(a3)
@@ -1513,6 +1568,10 @@ feed      tst.b H_PLAY(a3)
           move.l MD_STLOOP(a0),H_POS(a3)
           clr.b H_CLKON(a3)
           rts
+
+* a video packet without time stamps that holds an empty user data field (ISO 11172-1 and -2)
+tail      dc.b 0,0,1,$E0,0,10,$0F,0,0,1,$B2,0,0,0,0,0
+TAILWORDS equ 8
 
 * a0 = the five bytes of a time stamp (ISO 11172-1); d0 = it in 22.5 kHz, 31 bits
 stamp     moveq #0,d0
@@ -1625,20 +1684,22 @@ firsttime movem.l d2-d3/a4,-(sp)
 first     tst.b H_START(a3)
           bne .out
           tst.b H_FRZ(a3)
-          bne.s .out
+          bne .out
+          move.l H_SPEED(a3),d1
+          bmi.s .asked
           tst.b H_HAVEPT(a3)
           beq.s .out
-          move.l H_SPEED(a3),d1
+          tst.l d1
           beq.s .timed
           cmpi.l #SINGLE,d1
-          beq.s .asked
-          tst.l d1
-          bpl.s .timed
+          bne.s .timed
 * single pictures and scan start with an MV_Next (Green Book IX.8.2.3.1.18)
 .asked    tst.b H_BUSY(a3)
-          beq .out
+          beq.s .out
           tst.l d1
           bpl.s .timed
+          tst.b H_CLKON(a3)
+          beq.s .out
 * scan: as soon as the wanted time since the last picture is over, in 10 ms (figure IX.8.7)
           mulu #450,d1
           move.l A_CLOCK,d0
