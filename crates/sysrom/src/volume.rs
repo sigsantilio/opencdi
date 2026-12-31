@@ -30,10 +30,15 @@ pub fn read_data(d: &mut dyn Disc, lbn: u32, out: &mut [u8; SECTOR_DATA]) -> boo
     true
 }
 
+// The label of a CD-i disc, or of a bridge disc such as a Video CD: ISO 9660 with the same fields in the same places
+fn is_label(s: &[u8; SECTOR_DATA]) -> bool {
+    s[0] == 1 && (&s[1..6] == b"CD-I " || &s[1..6] == b"CD001" && s[8..].starts_with(b"CD-RTOS"))
+}
+
 // Reads the disc label at sector 16; none for a disc without the CD-i label.
 pub fn mount(d: &mut dyn Disc) -> Option<Volume> {
     let mut s = [0u8; SECTOR_DATA];
-    if !read_data(d, 16, &mut s) || s[0] != 1 || &s[1..6] != b"CD-I " {
+    if !read_data(d, 16, &mut s) || !is_label(&s) {
         return None;
     }
     let pt_lbn = be32(&s, 148);
@@ -75,6 +80,23 @@ pub fn list(d: &mut dyn Disc, lbn: u32, size: u32) -> Vec<DirEntry> {
         }
     }
     out
+}
+
+// A path without `.` and `..` names (OS-9 Technical Manual, path lists); the top directory is its own parent
+pub fn plain(path: &str) -> String {
+    let dots = |p: &str| !p.is_empty() && p.bytes().all(|b| b == b'.');
+    if !path.split('/').any(dots) {
+        return path.to_string();
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        match dots(part) {
+            // one dot more is one directory higher
+            true => out.truncate(out.len().saturating_sub(part.len() - 1)),
+            false => out.push(part),
+        }
+    }
+    out.join("/")
 }
 
 impl Volume {
@@ -220,6 +242,23 @@ pub mod tests {
         put(&mut img, 21, &root);
         let v = mount(&mut img).unwrap();
         assert_eq!(["late", "/LATE", "none"].map(|n| v.record_sector(&mut img, n)), [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_bridge_disc_is_mounted_and_a_plain_iso_disc_is_not() {
+        let mut img = synthetic("CDI_VCD.APP;1", &[("CDI_VCD.APP;1", b"program")]);
+        img.0[16][DATA_AT + 1..DATA_AT + 6].copy_from_slice(b"CD001");
+        assert!(mount(&mut img).is_none());
+        img.0[16][DATA_AT + 8..DATA_AT + 25].copy_from_slice(b"CD-RTOS CD-BRIDGE");
+        let v = mount(&mut img).unwrap();
+        let e = v.lookup(&mut img, None, &v.application.clone()).unwrap();
+        assert_eq!(v.read(&mut img, &e, 0, 7), b"program");
+    }
+
+    #[test]
+    fn dots_in_a_path_go_up() {
+        let all = ["../DATA/x", "A/B/../c", "/A/./b", "A/B/.../c", "a.b/..c", ".."].map(plain);
+        assert_eq!(all, ["DATA/x", "A/c", "A/b", "c", "a.b/..c", ""]);
     }
 
     #[test]

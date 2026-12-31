@@ -149,7 +149,7 @@ impl Io {
         // F$Load of `/cd/<file>` reads the file from the disc root.
         let path = name.trim_start_matches('/');
         let path = path.strip_prefix("cd/").unwrap_or(path);
-        let e = vol.lookup(h, None, path)?;
+        let e = vol.lookup(h, None, &volume::plain(path))?;
         if e.dir {
             return None;
         }
@@ -217,15 +217,15 @@ fn resolve(name: &str) -> Target {
             "pck2" | "pck" | "kb1" => Target::Dev(Dev::Kb),
             "ptr" | "pt2" => Target::Dev(Dev::Ptr),
             "t2" | "term" | "slave" | "pipe" => Target::Dev(Dev::Term),
-            "cd" => Target::CdPath(sub.to_string()),
-            _ => Target::CdPath(name.to_string()),
+            "cd" => Target::CdPath(volume::plain(sub)),
+            _ => Target::CdPath(volume::plain(name)),
         }
     } else {
         // A name without the leading slash that names a device opens that device.
         let (dev, sub) = name.split_once('/').map_or((name, ""), |(a, b)| (a, b));
         match dev.to_ascii_lowercase().as_str() {
             "cd@" | "ap" | "vid" | "ptr" | "pt2" | "pck2" | "pck" | "kb1" | "t2" if sub.is_empty() => resolve(&format!("/{}", name)),
-            _ => Target::CdPath(name.to_string()),
+            _ => Target::CdPath(volume::plain(name)),
         }
     }
 }
