@@ -132,9 +132,13 @@ S_PLACE   equ S_AUD+HALF
 S_HOLDON  equ S_PLACE+1
 S_HOLD    equ S_PLACE+2
 S_SIX     equ S_PLACE+6
+* the last play was aborted
+S_STOP    equ S_PLACE+7
 S_VTAB    equ S_PLACE+8
 S_ATAB    equ S_VTAB+MD_HEAD+16*64
-STATIC    equ S_ATAB+MD_HEAD+16*32
+* lines and pixels of the window last placed, as the chip takes them
+S_SIZE    equ S_ATAB+MD_HEAD+16*32
+STATIC    equ S_SIZE+4
 
 entries   dc.w init,noio,noio,getstat,setstat,term,0
 
@@ -560,6 +564,8 @@ play      bsr getmap
           move.w #C_STOP,V_CMD
           move.w MD_STREAM(a0),V_STREAM
           move.w #TICKS,V_TIMER
+          clr.b S_STOP(a2)
+          bsr fit
           bsr place
           moveq #W_PLAY,d0
           bra linger
@@ -682,6 +688,27 @@ window    bsr getmap
           moveq #1,d5
           bra.s moved
 
+* a play starts with a window no larger than the picture selected for the map a0 (the test title with the original)
+fit       tst.l MD_IMGSZ(a0)
+          beq.s .out
+          move.w MD_DECOFF(a0),d2
+          move.w MD_DECWIN(a0),d3
+          move.w MD_IMGSZ(a0),d4
+          bsr.s cut
+          move.w d3,MD_DECWIN(a0)
+          move.w MD_DECOFF+2(a0),d2
+          move.w MD_DECWIN+2(a0),d3
+          move.w MD_IMGSZ+2(a0),d4
+          bsr.s cut
+          move.w d3,MD_DECWIN+2(a0)
+.out      rts
+
+cut       bsr.s clip
+          tst.w d3
+          bpl.s .out
+          moveq #0,d3
+.out      rts
+
 * offset d2 and size d3 against the picture d4
 clip      tst.w d2
           bpl.s .in
@@ -696,7 +723,7 @@ clip      tst.w d2
 
 bcolor    bsr getmap
           move.l R_D3(a5),MD_BCOL(a0)
-          bra.s placelate
+          bra placelate
 org       bsr getmap
           lea MD_SCRORG(a0),a0
           bra.s scroll
@@ -704,13 +731,15 @@ pos       bsr getmap
           lea MD_SCROFF(a0),a0
 scroll    bsr.s near
           move.l R_D3(a5),(a0)
-moved     tst.b H_PLAY(a3)
-          beq.s placenow
+moved     tst.b S_STOP(a2)
+          bne.s kept
+          tst.b H_PLAY(a3)
+          beq placenow
           moveq #W_MOVE,d0
           bsr.s linger
           tst.w d5
           beq.s placenow
-          bra.s placelate
+          bra placelate
 * Green Book IX.8.2.3.1.16: with the scroll flag a move of less than 16 pixels and lines does not wait for the next picture; d5 = 0 for that
 near      moveq #1,d5
           tst.b R_D5+3(a5)
@@ -731,13 +760,26 @@ near      moveq #1,d5
 show      st H_SHOWN(a3)
           moveq #W_SHOW,d0
           bsr.s linger
-          bra.s placelate
+          tst.b S_STOP(a2)
+          beq.s placelate
+          tst.b H_ON(a3)
+          beq.s kept
+          move.l S_SIZE(a2),d0
+          bra.s cover
 hide      clr.b H_SHOWN(a3)
-          bra.s placenow
+          bra.s gone
 off       clr.b H_ON(a3)
-placenow  bsr.s place
-          moveq #0,d1
+gone      moveq #0,d0
+          tst.b S_STOP(a2)
+          bne.s cover
+placenow  bsr place
+* after an abort the last picture keeps its window; new values count from the next play (the test title with the original)
+kept      moveq #0,d1
           rts
+* the last picture hidden (d0 = 0) or shown again, in the place it had
+cover     move.l d0,V_WINDOW+4
+          move.w #8,V_VIDCMD
+          bra.s kept
 
 * d0 = lines to spend
 linger    move.w #PERLINE,d1
@@ -748,8 +790,10 @@ linger    move.w #PERLINE,d1
           rts
 
 * while pictures come the new values count from the next one
-placelate tst.b H_PLAY(a3)
-          beq.s placenow
+placelate tst.b S_STOP(a2)
+          bne.s kept
+          tst.b H_PLAY(a3)
+          beq placenow
           move.b H_PAUS(a3),d0
           or.b H_FRZ(a3),d0
           bne.s placenow
@@ -780,16 +824,18 @@ place     movem.l d0-d3/d7/a0/a3-a4,-(sp)
           add.w MD_SCROFF(a0),d0
           asr.w #1,d0
           move.w d0,(a4)+
-          moveq #0,d0
-          moveq #0,d1
-          tst.b H_SHOWN(a3)
-          beq.s .size
-          tst.b H_ON(a3)
-          beq.s .size
           move.w MD_DECWIN+2(a0),d0
           move.w MD_DECWIN(a0),d1
           asr.w #1,d0
           asr.w #1,d1
+          move.w d0,S_SIZE(a2)
+          move.w d1,S_SIZE+2(a2)
+          tst.b H_SHOWN(a3)
+          beq.s .none
+          tst.b H_ON(a3)
+          bne.s .size
+.none     moveq #0,d0
+          moveq #0,d1
 .size     move.w d0,(a4)+
           move.w d1,(a4)+
           move.w MD_DECOFF+2(a0),d0
@@ -1123,6 +1169,10 @@ endplay   tst.b H_PLAY(a3)
           bne.s .sound
           clr.b S_HOLDON(a2)
           move.w #C_STOP,V_CMD
+          cmpi.w #FAILED,d3
+          bne.s .out
+          clr.b S_PLACE(a2)
+          st S_STOP(a2)
           bra.s .out
 .sound    move.w #A_STOP,A_CMD
           bsr attenuate
@@ -1304,7 +1354,7 @@ pictures  moveq #0,d4
           tst.b S_PLACE(a2)
           beq.s .size
           bsr place
-.size     bsr.s newsize
+.size     bsr newsize
           bsr hold
           move.w #EV_PIC+EV_GOP+EV_SOS+EV_LPD+EV_NIS,d5
 * play from memory with all data gone: an event each field once the pictures stop (test title)
@@ -1319,6 +1369,10 @@ pictures  moveq #0,d4
           cmpi.l #$1000000,d0
           bhs.s .any
           ori.w #EV_BUF,d4
+* no next picture to wait for
+          tst.b S_PLACE(a2)
+          beq.s .any
+          bsr place
 .any      tst.w d4
           beq.s .out
           tst.b H_DRAIN(a3)
