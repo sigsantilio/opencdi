@@ -384,7 +384,7 @@ fn data(l: &Line, op: &str, args: &[String], out: &mut Vec<u8>) -> R<bool> {
             return Ok(true);
         }
         "even" => {
-            if (l.pc + out.len() as i64) & 1 != 0 {
+            if l.pc & 1 != 0 {
                 out.push(0);
             }
             return Ok(true);

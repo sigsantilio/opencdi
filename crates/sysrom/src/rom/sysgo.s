@@ -19,6 +19,8 @@ start     lea signal(pc),a0
           os9 F_Icpt
           lea config(pc),a0
           bsr.s run
+          move.w #W_CONFIG,d0
+          bsr pause
           bsr picture
 * the pointing device's processor is asked for item 7 before the shell starts
 .shell    lea slave(pc),a0
@@ -36,6 +38,8 @@ start     lea signal(pc),a0
           bcs.s .fail
           tst.w d1
           beq.s .shell
+          move.w #W_CHECK,d0
+          bsr pause
           lea launcher(pc),a0
           lea title(pc),a1
           moveq #3,d2
@@ -44,6 +48,12 @@ start     lea signal(pc),a0
 .fail     os9 F_Exit
 
 signal    os9 F_RTE
+
+* spends d0 display lines, so that a title starts as long after a click as with the player's own programs
+pause     move.w #PERLINE,d1
+.one      dbra d1,.one
+          dbra d0,pause
+          rts
 
 * runs the program a0 to its end; d1 = its status
 run       lea plain(pc),a1

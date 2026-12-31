@@ -11,6 +11,9 @@ const DEVICE_LINES: &str = "90:/mv:RV=\"CTP2\":\r91:/ma:\r30:RAM00:SZ#8:AT#150:\
 const DEVICE_LINES_490: &str = "90:/mv:RV=\"CTP3\":\r91:/ma:RV=\"CTP3\":\r30:RAM00:SZ#8:AT#150:\r30:RAM01:CO#90:AT#700:\r";
 // both halves share the driver's storage, which the kernel gives out per port address (OS-9 Technical Manual, pipe devices)
 const PORT: u32 = 0xE0_4000;
+// An empty data module: the kernel looks through unused space more slowly than through a module, so this gives the original's start-up time (call logs of both boards)
+const FILLER: usize = 141_030;
+const FILLER_490: usize = 133_770;
 // OS-9 Technical Manual: M$Opt
 const M_OPTIONS: u32 = 0x48;
 
@@ -84,6 +87,7 @@ pub fn build(impeg: bool) -> Result<Vec<u8>, String> {
     rom.extend(descriptor("ma", true));
     rom.extend(code("ocfilm", 0x0D01, include_str!("manager.s"), impeg)?);
     rom.extend(code("ocmpeg", 0x0E01, include_str!("driver.s"), impeg)?);
+    rom.extend(module("ocfill", 0x0400, 0x8001, 0x34, &[], &vec![0; if impeg { FILLER_490 } else { FILLER }]));
     rom.resize(SIZE, 0xFF);
     Ok(rom)
 }
@@ -94,7 +98,7 @@ mod tests {
     use crate::module;
 
     #[test]
-    fn both_images_hold_six_good_modules_back_to_back() {
+    fn both_images_hold_seven_good_modules_back_to_back() {
         for impeg in [false, true] {
             let rom = build(impeg).unwrap_or_else(|e| panic!("{e}"));
             let (mut at, mut names) = (0, Vec::new());
@@ -105,7 +109,7 @@ mod tests {
                 names.push(module::parse(m, true).unwrap().name);
                 at += size;
             }
-            assert_eq!(names, ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg"]);
+            assert_eq!(names, ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg", "ocfill"]);
             assert_eq!(rom.len(), SIZE);
         }
     }

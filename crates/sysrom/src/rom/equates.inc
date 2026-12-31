@@ -5,6 +5,7 @@ F_Chain   equ 5
 F_Exit    equ 6
 F_Send    equ 8
 F_Icpt    equ 9
+F_Sleep   equ $0A
 F_PrsNam  equ $10
 F_RTE     equ $1E
 F_DatMod  equ $25
@@ -12,6 +13,8 @@ F_IRQ     equ $2A
 I_Open    equ $84
 I_GetStt  equ $8D
 I_Close   equ $8F
+E_PERMIT  equ $A4
+E_BPNUM   equ $C9
 E_BMODE   equ $CB
 E_MEMFUL  equ $CF
 E_UNKSVC  equ $D0
@@ -43,3 +46,13 @@ R_A4      equ 48
 * calls from our file manager to our driver besides the title's own
 X_OPEN    equ $7F01
 X_CLOSE   equ $7F02
+* lines the original's programs and opens take longer than ours (call logs of both boards), and turns of an empty loop in a line
+PERLINE   equ 43
+W_CONFIG  equ 4784-IMPEG*511
+W_CHECK   equ 973
+W_VIDEO   equ 491-IMPEG*15
+W_AUDIO   equ 121-IMPEG*4
+W_CLOSE   equ 45
+W_PLAY    equ 13
+W_SHOW    equ 14
+W_MOVE    equ 9

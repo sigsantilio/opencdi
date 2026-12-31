@@ -13,6 +13,13 @@ open      movem.l d2/a1-a6,-(sp)
           bcs.s .out
           move.l a1,R_A0(a5)
           movem.l (sp),d2/a1-a6
+          move.w #W_VIDEO,d0
+          tst.b PD_TYP(a1)
+          beq.s .wait
+          move.w #W_AUDIO,d0
+.wait     move.w #PERLINE,d1
+.one      dbra d1,.one
+          dbra d0,.wait
           move.w #X_OPEN,d0
           bsr.s driver
 .out      movem.l (sp)+,d2/a1-a6

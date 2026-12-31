@@ -27,6 +27,9 @@ A_IER     equ FMA+$1C
 A_INDEX   equ FMA+$22
 A_DATA    equ FMA+$24
 DMA1      equ $80004040
+* first status register of the MCD212: bit 5 changes at each field end
+DISPLAY   equ $4FFFF1
+SYNCS     equ 200
 
 VEC_V     equ $5A
 VEC_A     equ $7B
@@ -37,8 +40,9 @@ C_STOP    equ $80
 C_DMA     equ $8000
 A_STOP    equ 1
 A_ARM     equ 2
-* a timer interrupt each 10 ms
+* a timer interrupt each 10 ms during a play
 TICKS     equ 55
+SINGLE    equ $7FFFFFFF
 SECV      equ 2324
 SECA      equ 2304
 * 22.5 kHz: how long before its clock reference a sector goes, how long before its time the first picture may start
@@ -114,7 +118,10 @@ H_SCR     equ 64
 H_AT      equ 68
 H_PTS     equ 72
 H_NEXT    equ 76
-HALF      equ 80
+* a requested picture is not shown yet; clock at the last shown picture
+H_BUSY    equ 80
+H_SEEN    equ 82
+HALF      equ 86
 
 S_VID     equ $30
 S_AUD     equ S_VID+HALF
@@ -168,7 +175,7 @@ init      movem.l d2-d3/d7/a3-a4,-(sp)
           move.w #$011F,A_IER
           bra.s .both
 .six      move.w #$091F,A_IER
-.both     move.w #TICKS,V_TIMER
+.both     move.w #0,V_TIMER
           move.w #$072F,V_IER
           moveq #0,d1
 .out      movem.l (sp)+,d2-d3/d7/a3-a4
@@ -195,52 +202,69 @@ term      movem.l a3,-(sp)
           moveq #0,d1
           rts
 
-* d0 = function code; the routines leave their error in d1
-getstat   lea gets(pc),a0
+* d0 = function code; the routines leave their error in d1. d2 last code of the table, d3 first code of the audio half
+getstat   movem.l d2-d7/a1-a6,-(sp)
+          lea gets(pc),a0
+          move.w d0,d4
+          subi.w #$130,d4
+          moveq #$0A,d2
+          moveq #$08,d3
           bra.s dispatch
-setstat   lea sets(pc),a0
-dispatch  movem.l d2-d7/a1-a6,-(sp)
+setstat   movem.l d2-d7/a1-a6,-(sp)
+          lea sets(pc),a0
+          move.w d0,d4
+          subi.w #$100,d4
+          moveq #$26,d2
+          moveq #$1E,d3
+          cmpi.w #X_OPEN,d0
+          bcs.s dispatch
+          cmpi.w #X_CLOSE,d0
+          bhi.s dispatch
           lea S_VID(a2),a3
           tst.b PD_TYP(a1)
-          beq.s .find
+          beq.s .path
           lea S_AUD(a2),a3
-.find     move.w (a0)+,d2
-          beq.s .none
-          move.w (a0)+,d3
-          movem.w (a0)+,d4
-          cmp.w d0,d2
-          bne.s .find
-          tst.w d3
-          bmi.s .go
-          cmp.w H_AUD(a3),d3
-          bne.s .none
-.go       move.w sr,-(sp)
+.path     move.w #openpath-entries,d4
+          cmpi.w #X_OPEN,d0
+          beq.s enter
+          move.w #closepath-entries,d4
+          bra.s enter
+dispatch  lea S_VID(a2),a3
+          tst.b PD_TYP(a1)
+          beq.s .video
+          lea S_AUD(a2),a3
+          cmp.w d3,d4
+          bcs.s nocall
+          bra.s .look
+.video    cmp.w d3,d4
+          bcc.s nocall
+.look     cmp.w d2,d4
+          bhi.s nocall
+          add.w d4,d4
+          move.w 0(a0,d4.w),d4
+          beq.s nocall
+enter     move.w sr,-(sp)
           ori #$700,sr
           moveq #0,d1
           lea entries(pc),a0
           jsr 0(a0,d4.w)
           move.w (sp)+,sr
-.done     tst.w d1
+leave     tst.w d1
           beq.s .ok
           ori #1,ccr
 .ok       movem.l (sp)+,d2-d7/a1-a6
           rts
-.none     move.w #E_UNKSVC,d1
-          bra.s .done
+nocall    move.w #E_UNKSVC,d1
+          bra.s leave
 
-* code, half (-1: either), routine; the codes follow the names in IX.8.2
-gets      dc.w $130,0,create-entries,$131,0,info-entries,$132,0,status-entries
-          dc.w $138,1,create-entries,$139,1,status-entries,$13A,1,info-entries,0
-sets      dc.w $100,0,abort-entries,$101,0,bcolor-entries,$102,0,chspeed-entries,$103,0,closemap-entries
-          dc.w $104,0,conceal-entries,$105,0,continue-entries,$106,0,freeze-entries,$107,0,hide-entries
-          dc.w $108,0,imgsize-entries,$109,0,setloop-entries,$10A,0,next-entries,$10B,0,off-entries
-          dc.w $10C,0,org-entries,$10D,0,pause-entries,$10E,0,play-entries,$10F,0,pos-entries
-          dc.w $110,0,release-entries,$111,0,selstrm-entries,$112,0,show-entries,$113,0,trigger-entries
-          dc.w $114,0,window-entries
-          dc.w $11E,1,abort-entries,$11F,1,closemap-entries,$120,1,cntrl-entries,$121,1,continue-entries
-          dc.w $122,1,setloop-entries,$123,1,pause-entries,$124,1,play-entries,$125,1,release-entries
-          dc.w $126,1,trigger-entries
-          dc.w X_OPEN,-1,openpath-entries,X_CLOSE,-1,closepath-entries,0
+* by function code from the first one of each table, 0 without a call; the names are those of IX.8.2
+gets      dc.w create-entries,info-entries,status-entries,0,0,0,0,0,create-entries,status-entries,info-entries
+sets      dc.w abort-entries,bcolor-entries,chspeed-entries,closemap-entries,conceal-entries,continue-entries
+          dc.w freeze-entries,hide-entries,imgsize-entries,setloop-entries,next-entries,off-entries
+          dc.w org-entries,pause-entries,play-entries,pos-entries,release-entries,selstrm-entries
+          dc.w show-entries,trigger-entries,window-entries,0,0,0,0,0,0,0,0,0
+          dc.w abort-entries,closemap-entries,cntrl-entries,continue-entries,setloop-entries,pause-entries
+          dc.w play-entries,release-entries,trigger-entries
 
 openpath  clr.w PD_Signal(a1)
           rts
@@ -261,6 +285,8 @@ closepath tst.b H_PLAY(a3)
           move.w #$FFFF,-2(a0)
 .next     dbra d0,.one
           bsr notefree
+          moveq #W_CLOSE,d0
+          bsr linger
           cmpa.l H_OWN(a3),a1
           bne.s .out
           clr.l H_OWN(a3)
@@ -323,7 +349,7 @@ notefree  movea.l H_TAB(a3),a0
           rts
 
 create    move.w R_D2+2(a5),d2
-          move.w #$07FE,d0
+          moveq #0,d0
           tst.w H_AUD(a3)
           beq.s .kind
           move.w #$FFFE,d0
@@ -394,9 +420,24 @@ release   cmpa.l H_OWN(a3),a1
           clr.l H_OWN(a3)
           clr.b H_ON(a3)
           tst.w H_AUD(a3)
-          bne.s .out
+          bne.s nowait
           bsr place
-.out      moveq #0,d1
+          moveq #2,d2
+* the original returns after the second field end from here (call logs, eight films on both boards); no longer than SYNCS turns
+fields    move.w #SYNCS,d3
+          move.b DISPLAY,d4
+.turn     moveq #1,d0
+          os9 F_Sleep
+          move.b DISPLAY,d0
+          eor.b d4,d0
+          btst #5,d0
+          beq.s .same
+          eor.b d0,d4
+          subq.w #1,d2
+          beq.s .done
+.same     dbra d3,.turn
+.done
+nowait    moveq #0,d1
           rts
 
 trigger   move.w R_D3+2(a5),PD_Signal(a1)
@@ -411,10 +452,8 @@ setloop   bsr getmap
           bne.s .free
           tst.w H_SYNC(a3)
           bpl bmode
-.free     move.l R_D3(a5),d2
-          cmp.l R_D4(a5),d2
-          bhs.s illprm
-          move.l d2,MD_STLOOP(a0)
+* the range counts at the play, not here (test title)
+.free     move.l R_D3(a5),MD_STLOOP(a0)
           move.l R_D4(a5),MD_ENLOOP(a0)
           move.w R_D5+2(a5),MD_LPCNT(a0)
           move.w R_D5+2(a5),MD_LCNTR(a0)
@@ -427,27 +466,51 @@ bmode     move.w #E_BMODE,d1
 devbsy    move.w #E_DEVBSY,d1
           rts
 
-play      tst.w R_D6+2(a5)
-          bmi.s .alone
-          movea.l H_OTHER(a3),a4
-          tst.b H_PLAY(a4)
-          beq.s bmode
-.alone    bsr getmap
+play      bsr getmap
           tst.l R_A1(a5)
-          beq.s illprm
+          beq illprm
           btst #0,MD_TYPE+1(a0)
           beq.s .memory
           tst.l R_D4(a5)
-          bne.s illprm
+          bne illprm
           bra.s .fits
-.memory   tst.l R_D4(a5)
-          beq.s illprm
-.fits     tst.b H_PLAY(a3)
+.memory   move.l R_D4(a5),d0
+          beq illprm
+          move.l MD_ENLOOP(a0),d2
+          bne.s .range
+          tst.l MD_STLOOP(a0)
+          beq.s .fits
+.range    cmp.l d0,d2
+          bhi illprm
+          cmp.l MD_STLOOP(a0),d2
+          bls illprm
+* pages of still pictures: this hardware has the first one only
+.fits     tst.w H_AUD(a3)
+          bne.s .sync
+          btst #3,MD_TYPE(a0)
+          beq.s .sync
+          move.b MD_TYPE(a0),d0
+          andi.b #$F0,d0
+          bne illprm
+* errors of the original for the sound path: no such path, our own, one without a play
+.sync     move.w R_D6+2(a5),d0
+          bmi.s .alone
+          movea.l H_OTHER(a3),a4
+          tst.b H_PLAY(a4)
+          bne.s .alone
+          move.w #E_BPNUM,d1
+          cmpi.w #32,d0
+          bhs.s .err
+          cmp.w R_D0+2(a5),d0
+          beq bmode
+          move.w #E_PERMIT,d1
+.err      rts
+.alone    tst.b H_PLAY(a3)
           beq.s .begin
           cmpa.l H_PD(a3),a1
-          bne.s devbsy
+          bne devbsy
           tst.w H_SYNC(a3)
-          bpl.s devbsy
+          bpl devbsy
           move.w d7,-(sp)
           move.w #FAILED,d3
           bsr endplay
@@ -467,6 +530,10 @@ play      tst.w R_D6+2(a5)
           move.w R_D6+2(a5),H_SYNC(a3)
           move.l R_D7(a5),H_SOFF(a3)
           clr.l H_SPEED(a3)
+          clr.w H_BUSY(a3)
+          move.l A_CLOCK,d0
+          subi.l #$1000000,d0
+          move.l d0,H_SEEN(a3)
           bsr nofeed
           move.l R_A1(a5),d0
           tst.l R_D4(a5)
@@ -479,16 +546,21 @@ play      tst.w R_D6+2(a5)
           st H_PLAY(a3)
           tst.w H_AUD(a3)
           bne.s .sound
-          move.l R_D5(a5),H_SPEED(a3)
-          move.l R_D5(a5),MD_SPEED(a0)
+          move.l R_D5(a5),d0
+          btst #3,MD_TYPE(a0)
+          beq.s .speed
+          move.l #SINGLE,d0
+.speed    move.l d0,H_SPEED(a3)
+          move.l d0,MD_SPEED(a0)
           st H_ON(a3)
           move.w #C_STOP,V_CMD
           move.w MD_STREAM(a0),V_STREAM
           move.w #TICKS,V_TIMER
           bsr place
-          moveq #0,d1
-          rts
-.sound    move.w #A_STOP,A_CMD
+          moveq #W_PLAY,d0
+          bra linger
+.sound    move.w #TICKS,V_TIMER
+          move.w #A_STOP,A_CMD
           move.w MD_STREAM(a0),A_STREAM
           move.w #A_ARM,A_CMD
           bsr attenuate
@@ -575,7 +647,14 @@ picture   moveq #0,d5
           rts
 
 window    bsr getmap
-          move.w R_D3(a5),d2
+* the original refuses a scroll while an earlier change waits for the next picture (seen in three titles and in a test title)
+          tst.b R_D5+3(a5)
+          beq.s .size
+          tst.b H_PLAY(a3)
+          beq.s .size
+          tst.b S_PLACE(a2)
+          bne illprm
+.size     move.w R_D3(a5),d2
           move.w R_D4(a5),d3
           move.w MD_IMGSZ(a0),d4
           bsr.s clip
@@ -596,7 +675,8 @@ window    bsr getmap
           move.l d6,MD_DECWIN(a0)
           move.l d6,R_D0(a5)
           move.l d5,R_D3(a5)
-          bra placelate
+          moveq #1,d5
+          bra.s moved
 
 * offset d2 and size d3 against the picture d4
 clip      tst.w d2
@@ -614,12 +694,39 @@ bcolor    bsr getmap
           move.l R_D3(a5),MD_BCOL(a0)
           bra.s placelate
 org       bsr getmap
-          move.l R_D3(a5),MD_SCRORG(a0)
-          bra.s placelate
+          lea MD_SCRORG(a0),a0
+          bra.s scroll
 pos       bsr getmap
-          move.l R_D3(a5),MD_SCROFF(a0)
+          lea MD_SCROFF(a0),a0
+scroll    bsr.s near
+          move.l R_D3(a5),(a0)
+moved     tst.b H_PLAY(a3)
+          beq.s placenow
+          moveq #W_MOVE,d0
+          bsr.s linger
+          tst.w d5
+          beq.s placenow
           bra.s placelate
+* Green Book IX.8.2.3.1.16: with the scroll flag a move of less than 16 pixels and lines does not wait for the next picture; d5 = 0 for that
+near      moveq #1,d5
+          tst.b R_D5+3(a5)
+          beq.s .out
+          move.w R_D3(a5),d2
+          sub.w (a0),d2
+          bsr.s .small
+          bcc.s .out
+          move.w R_D3+2(a5),d2
+          sub.w 2(a0),d2
+          bsr.s .small
+          bcc.s .out
+          moveq #0,d5
+.out      rts
+.small    addi.w #15,d2
+          cmpi.w #31,d2
+          rts
 show      st H_SHOWN(a3)
+          moveq #W_SHOW,d0
+          bsr.s linger
           bra.s placelate
 hide      clr.b H_SHOWN(a3)
           bra.s placenow
@@ -628,9 +735,20 @@ placenow  bsr.s place
           moveq #0,d1
           rts
 
+* d0 = lines to spend
+linger    move.w #PERLINE,d1
+.one      dbra d1,.one
+          subq.w #1,d0
+          bne.s linger
+          moveq #0,d1
+          rts
+
 * while pictures come the new values count from the next one
 placelate tst.b H_PLAY(a3)
           beq.s placenow
+          move.b H_PAUS(a3),d0
+          or.b H_FRZ(a3),d0
+          bne.s placenow
           tst.b H_START(a3)
           beq.s placenow
           st S_PLACE(a2)
@@ -851,15 +969,18 @@ chspeed   tst.b H_PLAY(a3)
           beq bmode
           tst.b H_FRZ(a3)
           bne bmode
+* the original takes any speed (test title: 1 and 9)
           move.l R_D5(a5),d2
           bmi.s .take
-          beq.s .take
-          cmpi.l #$7FFFFFFF,d2
-          beq.s .take
-          cmpi.l #2,d2
-          blo illprm
-          cmpi.l #8,d2
-          bhi illprm
+          tst.l H_SPEED(a3)
+          bpl.s .take
+* out of scan mode the play starts again at the given place (Green Book IX.8.2.3.1.3)
+          move.l d2,H_SPEED(a3)
+          bsr playmap
+          move.l d2,MD_SPEED(a0)
+          clr.b S_HOLDON(a2)
+          clr.w H_BUSY(a3)
+          bra jump
 .take     bsr clock
           beq.s .none
           move.l d0,H_SCR(a3)
@@ -875,7 +996,7 @@ chspeed   tst.b H_PLAY(a3)
           move.l d0,H_NEXT(a3)
 .same     tst.b H_START(a3)
           beq.s .out
-          cmpi.l #$7FFFFFFF,d2
+          cmpi.l #SINGLE,d2
           beq.s .out
           move.w #C_CONT,V_CMD
 .out      moveq #0,d1
@@ -884,12 +1005,25 @@ chspeed   tst.b H_PLAY(a3)
 next      tst.b H_PLAY(a3)
           beq bmode
           move.l H_SPEED(a3),d2
-          bmi.s .scan
-          cmpi.l #$7FFFFFFF,d2
+          bmi.s .may
+          cmpi.l #SINGLE,d2
           bne bmode
+          bsr playmap
+          btst #3,MD_TYPE(a0)
+          beq.s .may
+          tst.b R_D2+3(a5)
+          bne illprm
+* busy until the picture asked for before is there
+.may      tst.b H_BUSY(a3)
+          bne devbsy
+          st H_BUSY(a3)
+          tst.l d2
+          bmi.s jump
+          tst.b H_START(a3)
+          beq.s .first
           move.w #C_CONT,V_CMD
-          rts
-.scan     move.w #C_STOP,V_CMD
+.first    rts
+jump      move.w #C_STOP,V_CMD
           bsr nofeed
           move.l R_A1(a5),d0
           tst.l H_SIZE(a3)
@@ -944,7 +1078,7 @@ status    tst.b H_PLAY(a3)
 
 * ends the play of a3; d3 = status for the title's block, FAILED or the end
 endplay   tst.b H_PLAY(a3)
-          beq.s .none
+          beq .none
           movem.l d0-d4/d7/a0,-(sp)
           clr.b H_PLAY(a3)
           bsr playmap
@@ -975,10 +1109,18 @@ endplay   tst.b H_PLAY(a3)
           bra.s .out
 .sound    move.w #A_STOP,A_CMD
           bsr attenuate
-.out      movem.l (sp)+,d0-d4/d7/a0
+* no timer interrupts without a play
+.out      movea.l H_OTHER(a3),a0
+          tst.b H_PLAY(a0)
+          bne.s .runs
+          move.w #0,V_TIMER
+.runs     movem.l (sp)+,d0-d4/d7/a0
 .none     rts
 
-nofeed    clr.b H_START(a3)
+nofeed    tst.w H_AUD(a3)
+          bne.s .clear
+          move.w #$072F,V_IER
+.clear    clr.b H_START(a3)
           clr.b H_CLKON(a3)
           clr.b H_HAVEPT(a3)
           clr.b H_DRAIN(a3)
@@ -1005,6 +1147,8 @@ clock     tst.b H_CLKON(a3)
           lsr.l #1,d0
           tst.w H_AUD(a3)
           bne.s .fast
+          tst.b H_START(a3)
+          beq.s .fast
           move.l H_SPEED(a3),d1
           subq.l #2,d1
           cmpi.l #6,d1
@@ -1117,18 +1261,36 @@ pictures  moveq #0,d4
 .all      moveq #0,d5
           btst #1,d4
           beq.s .tell
+          clr.b H_BUSY(a3)
+          move.l A_CLOCK,H_SEEN(a3)
           tst.b S_PLACE(a2)
           beq.s .size
           bsr place
 .size     bsr.s newsize
           bsr hold
           move.w #EV_PIC+EV_GOP+EV_SOS+EV_LPD+EV_NIS,d5
-.tell     tst.w d4
-          beq.s .out
-          bsr report
-          btst #5,d6
+* play from memory with all data gone: an event each field once the pictures stop (test title)
+.tell     tst.b H_DRAIN(a3)
+          beq.s .any
+          btst #11,d6
+          beq.s .any
+          move.l A_CLOCK,d0
+          sub.l H_SEEN(a3),d0
+          cmpi.l #3000,d0
+          blo.s .any
+          cmpi.l #$1000000,d0
+          bhs.s .any
+          ori.w #EV_BUF,d4
+.any      tst.w d4
           beq.s .out
           tst.b H_DRAIN(a3)
+          beq.s .told
+* from memory each field without data tells so
+          andi.w #$FFFF-EV_BUF,H_STAT(a3)
+.told     bsr report
+          tst.b H_DRAIN(a3)
+          beq.s .out
+          btst #3,d6
           beq.s .out
           moveq #1,d3
           bsr endplay
@@ -1169,7 +1331,8 @@ newsize   bsr playmap
 
 * slow motion waits after a picture, single pictures and scan until the title asks for more
 hold      move.l H_SPEED(a3),d2
-          beq.s .out
+          cmpi.l #1,d2
+          bls.s .out
           move.w #C_PAUSE,V_CMD
           subq.l #2,d2
           cmpi.l #6,d2
@@ -1263,7 +1426,10 @@ feed      tst.b H_PLAY(a3)
 .end      sub.l H_POS(a3),d1
           bhi.s .left
           st H_DRAIN(a3)
-          rts
+          tst.w H_AUD(a3)
+          bne.s .none
+          move.w #$0F2F,V_IER
+.none     rts
 .left     cmp.l d5,d1
           bhs.s .whole
           move.l d1,d5
@@ -1457,12 +1623,30 @@ firsttime movem.l d2-d3/a4,-(sp)
 
 * starts the pictures shortly before the first is due
 first     tst.b H_START(a3)
-          bne.s .out
+          bne .out
           tst.b H_FRZ(a3)
           bne.s .out
           tst.b H_HAVEPT(a3)
           beq.s .out
-          bsr clock
+          move.l H_SPEED(a3),d1
+          beq.s .timed
+          cmpi.l #SINGLE,d1
+          beq.s .asked
+          tst.l d1
+          bpl.s .timed
+* single pictures and scan start with an MV_Next (Green Book IX.8.2.3.1.18)
+.asked    tst.b H_BUSY(a3)
+          beq .out
+          tst.l d1
+          bpl.s .timed
+* scan: as soon as the wanted time since the last picture is over, in 10 ms (figure IX.8.7)
+          mulu #450,d1
+          move.l A_CLOCK,d0
+          sub.l H_SEEN(a3),d0
+          cmp.l d1,d0
+          blo.s .out
+          bra.s .play
+.timed    bsr clock
           beq.s .out
           move.w #STARTONE,d1
           cmpi.w #-1,H_SYNC(a3)
@@ -1473,6 +1657,11 @@ first     tst.b H_START(a3)
           sub.l H_PTS(a3),d0
           btst #30,d0
           bne.s .out
-          st H_START(a3)
+* slow motion slows the clock from here on
+.play     bsr clock
+          beq.s .go
+          move.l d0,H_SCR(a3)
+          move.l A_CLOCK,H_AT(a3)
+.go       st H_START(a3)
           move.w #C_PLAY,V_CMD
 .out      rts
