@@ -287,7 +287,22 @@ impl Kernel {
                 Out::Done
             }
             0x00 | 0x04..=0x06 | 0x08 | 0x09 | 0x0F | 0x11 | 0x12 | 0x14..=0x16 => self.cio_stream(h, ci, func, r),
+            0x1A => {
+                r.d[0] = Self::cio_sscanf(h, r);
+                Out::Done
+            }
             0x2C..=0x2F => self.cio_dir(h, ci, func, r),
+            0x32 => self.cio_exec(h, ci, r),
+            // modload(name, mode), observed (Demonstration Disc on the 220, f=579): F$Load, and the program takes the address of the module's header
+            0x34 => {
+                let mut x = *r;
+                (x.a[0], x.d[0]) = (r.d[0], r.d[1]);
+                match self.f_load(h, ci, &mut x) {
+                    Out::Done => r.d[0] = x.a[2],
+                    _ => fail(r),
+                }
+                Out::Done
+            }
             // a function of the library that is not here fails to its caller; the title's stubs follow each other, so it may not go on after the trap
             0x00..=0x45 => {
                 self.log(&format!("cio {func:02X} is not supported"));
@@ -296,6 +311,141 @@ impl Kernel {
             }
             _ => Out::Err(E_UNKSVC),
         }
+    }
+
+    // sscanf(string, format, pointers ...): the count of values stored, or -1 when the string ends before the first; the conversions of the public C library (d i u x o s c, a width, `*`, `h` and `l`).
+    fn cio_sscanf(h: &mut dyn Host, r: &Regs) -> u32 {
+        let (mut s, mut f, mut arg, mut n) = (r.d[0], r.d[1], 0, 0u32);
+        loop {
+            let c = h.read_u8(f);
+            f += 1;
+            match c {
+                0 => return n,
+                b'%' => {}
+                c if c.is_ascii_whitespace() => {
+                    while h.read_u8(s).is_ascii_whitespace() {
+                        s += 1;
+                    }
+                    continue;
+                }
+                c if c == h.read_u8(s) => {
+                    s += 1;
+                    continue;
+                }
+                _ => return n,
+            }
+            let mut c = h.read_u8(f);
+            let skip = c == b'*';
+            if skip {
+                f += 1;
+                c = h.read_u8(f);
+            }
+            let mut width = 0;
+            while c.is_ascii_digit() {
+                width = width * 10 + (c - b'0') as u32;
+                f += 1;
+                c = h.read_u8(f);
+            }
+            let short = c == b'h';
+            if matches!(c, b'h' | b'l') {
+                f += 1;
+                c = h.read_u8(f);
+            }
+            f += 1;
+            if c != b'c' {
+                while h.read_u8(s).is_ascii_whitespace() {
+                    s += 1;
+                }
+            }
+            if h.read_u8(s) == 0 {
+                return if n == 0 { 0xFFFF_FFFF } else { n };
+            }
+            let width = match (width, c) {
+                (0, b'c') => 1,
+                (0, _) => 4096,
+                (w, _) => w,
+            };
+            let radix = match c.to_ascii_lowercase() {
+                b'x' => 16,
+                b'o' => 8,
+                _ => 10,
+            };
+            let mut text = Vec::new();
+            while (text.len() as u32) < width {
+                let b = h.read_u8(s);
+                let sign = text.is_empty() && matches!(b, b'-' | b'+');
+                let ok = match c {
+                    b'c' => b != 0,
+                    b's' => b != 0 && !b.is_ascii_whitespace(),
+                    _ => sign || (b as char).is_digit(radix),
+                };
+                if !ok {
+                    break;
+                }
+                text.push(b);
+                s += 1;
+            }
+            let to = if skip { 0 } else { Self::stack_arg(h, r, arg) };
+            arg += !skip as u32;
+            if matches!(c, b'c' | b's') {
+                if c == b's' {
+                    text.push(0);
+                }
+                text.iter().enumerate().filter(|_| !skip).for_each(|(i, &b)| h.write_u8(to + i as u32, b));
+            } else {
+                let Ok(v) = i64::from_str_radix(&String::from_utf8_lossy(&text), radix) else { return n };
+                match (skip, short) {
+                    (true, _) => {}
+                    (_, true) => h.write_u16(to, v as u16),
+                    _ => h.write_u32(to, v as u32),
+                }
+            }
+            n += !skip as u32;
+        }
+    }
+
+    // os9exec(func, modname, argv, envp, datasize, priority, pathcnt) (Microware release notes for OS-9/68000 1.2): the program's own fork or chain function gets the parameter block and its result is the caller's.
+    // observed (eight blocks of five programs on the 220): the arguments as text, FC01, the place of the module name, the name, 000D, then the places of the arguments and two zeros; an environment is left out, no program gave one
+    fn cio_exec(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs) -> Out {
+        let (func, name, argv) = (r.d[0], r.d[1], Self::stack_arg(h, r, 0));
+        let ptrs: Vec<u32> = (1..64).map(|i| if argv == 0 { 0 } else { h.read_u32(argv + i * 4) }).take_while(|&p| argv != 0 && p != 0).collect();
+        let ptrs = if argv != 0 && h.read_u32(argv) == 0 { Vec::new() } else { ptrs };
+        let args: Vec<Vec<u8>> = ptrs.iter().map(|&p| (p..p + 256).map(|a| h.read_u8(a)).take_while(|&c| c != 0).collect()).collect();
+        let mut b: Vec<u8> = Vec::new();
+        let mut places = vec![0u32];
+        for a in &args {
+            places.push(b.len() as u32);
+            b.extend(a);
+            b.push(b' ');
+        }
+        if let Some(last) = b.last_mut() {
+            *last = 0;
+        }
+        b.extend(if b.len() % 2 == 0 { &[0x0D, 0][..] } else { &[0][..] });
+        b.extend([0xFC, 0x01]);
+        b.extend((b.len() as u32 + 4).to_be_bytes());
+        b.extend(cstr(h, name, 64).bytes());
+        b.push(0);
+        b.resize(b.len().next_multiple_of(2), 0);
+        b.extend([0x00, 0x0D]);
+        places.extend([0, 0]);
+        places.iter().for_each(|p| b.extend(p.to_be_bytes()));
+        let size = b.len() as u32;
+        // behind the block: LEA 24(A7),A7 and RTS, which take the function's arguments off the stack
+        b.extend([0x4F, 0xEF, 0x00, 0x18, 0x4E, 0x75]);
+        let at = self.cio_alloc(h, ci, b.len() as u32);
+        if at == 0 {
+            r.d[0] = 0xFFFF_FFFF;
+            return Out::Done;
+        }
+        b.iter().enumerate().for_each(|(i, v)| h.write_u8(at + i as u32, *v));
+        let [data, prio, paths] = [2, 3, 4].map(|n| Self::stack_arg(h, r, n));
+        r.a[7] -= 32;
+        for (i, v) in [func, at + size, at, 0, 0, data, prio, paths].into_iter().enumerate() {
+            h.write_u32(r.a[7] + i as u32 * 4, v);
+        }
+        (r.d[0], r.d[1]) = (name, size);
+        Out::Done
     }
 
     // closedir, opendir, readdir and rewinddir: the records as they are on the disc; a title takes the name 8 bytes into the entry (Super Game 300)
