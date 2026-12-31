@@ -2241,6 +2241,40 @@ fn the_library_exit_closes_the_standard_paths_and_keeps_the_others() {
 }
 
 #[test]
+fn a_c_stream_writes_a_file_and_reads_it_back() {
+    let (mut h, mut k) = started();
+    let ci = k.cur.unwrap();
+    let base = k.mem.alloc(0, 0x400).unwrap().0;
+    for (at, t) in [(0, "/nvr/test"), (0x20, "r"), (0x28, "w"), (0x30, "a"), (0x40, "hello stream")] {
+        t.bytes().chain([0]).enumerate().for_each(|(i, b)| h.write_u8(base + at + i as u32, b));
+    }
+    let mut call = |h: &mut TestHost, func: u16, d0: u32, d1: u32, more: [u32; 2]| {
+        let mut r = Regs::default();
+        (r.d[0], r.d[1], r.a[7]) = (d0, d1, base + 0x200);
+        more.iter().enumerate().for_each(|(i, v)| h.write_u32(base + 0x204 + 4 * i as u32, *v));
+        assert!(matches!(k.cio_call(h, ci, func, &mut r), crate::kernel::Out::Done));
+        r.d[0]
+    };
+    assert_eq!(call(&mut h, 0x00, base, base + 0x20, [0; 2]), 0, "no such file");
+    let f = call(&mut h, 0x00, base, base + 0x28, [0; 2]);
+    assert_eq!(call(&mut h, 0x0F, base + 0x40, 4, [3, f]), 3);
+    assert_eq!(call(&mut h, 0x15, f, 0, [0; 2]), 0);
+    let f = call(&mut h, 0x00, base, base + 0x30, [0; 2]);
+    assert_eq!(call(&mut h, 0x12, b'!' as u32, f, [0; 2]), b'!' as u32);
+    assert_eq!(call(&mut h, 0x15, f, 0, [0; 2]), 0);
+    let f = call(&mut h, 0x00, base, base + 0x20, [0; 2]);
+    assert_eq!(call(&mut h, 0x04, f, 6, [0, 0]), 0);
+    assert_eq!(call(&mut h, 0x06, base + 0x100, 1, [20, f]), 7);
+    let got: Vec<u8> = (0..7).map(|i| h.read_u8(base + 0x100 + i)).collect();
+    assert_eq!(got, b"stream!");
+    assert_eq!(call(&mut h, 0x09, f, 0, [0; 2]), u32::MAX, "end of the file");
+    assert_eq!(call(&mut h, 0x16, f, 0, [0; 2]), 13);
+    assert_eq!(call(&mut h, 0x15, f, 0, [0; 2]), 0);
+    assert_eq!(call(&mut h, 0x15, f, 0, [0; 2]), u32::MAX, "closed already");
+    assert_eq!(call(&mut h, 0x18, base, 0, [0; 2]), u32::MAX, "not there, but back to the caller");
+}
+
+#[test]
 fn stopping_a_sound_map_returns_when_the_sector_that_sounds_ends() {
     let (mut h, mut k) = started();
     let ci = k.cur.unwrap();

@@ -281,8 +281,126 @@ impl Kernel {
                 r.d[0] = n;
                 Out::Done
             }
+            0x00 | 0x04..=0x06 | 0x08 | 0x09 | 0x0F | 0x11 | 0x12 | 0x14..=0x16 => self.cio_stream(h, ci, func, r),
+            // a function of the library that is not here fails to its caller; the title's stubs follow each other, so it may not go on after the trap
+            0x00..=0x45 => {
+                self.log(&format!("cio {func:02X} is not supported"));
+                fail(r);
+                Out::Done
+            }
             _ => Out::Err(E_UNKSVC),
         }
+    }
+
+    // C streams, without a buffer: a stream is a block of its own that holds the path number
+    fn cio_stream(&mut self, h: &mut dyn Host, ci: usize, func: u16, r: &mut Regs) -> Out {
+        const EOF: u32 = 0xFFFF_FFFF;
+        const PATH: u32 = 12;
+        if func == 0 {
+            let mode = cstr(h, r.d[1], 8);
+            let plus = mode.contains('+');
+            let mut x = *r;
+            x.a[0] = r.d[0];
+            x.d[0] = if plus { 3 } else if mode.starts_with('r') { 1 } else { 2 };
+            let mut o = Out::Err(E_UNKSVC);
+            if !mode.starts_with('w') {
+                o = self.io_call(h, ci, 0x84, &mut x);
+            }
+            if mode.starts_with('w') || mode.starts_with('a') && matches!(o, Out::Err(_)) {
+                // Mode 2 and owner read and write for "w".
+                x = *r;
+                (x.a[0], x.d[0], x.d[1], x.d[2]) = (r.d[0], if plus { 3 } else { 2 }, 3, 0);
+                o = self.io_call(h, ci, 0x83, &mut x);
+            }
+            r.d[0] = 0;
+            if matches!(o, Out::Done) {
+                let path = x.d[0] & 0xFFFF;
+                r.d[0] = self.cio_alloc(h, ci, 16);
+                if r.d[0] != 0 {
+                    h.write_u32(r.d[0] + PATH, path);
+                }
+                if mode.starts_with('a') {
+                    let mut g = *r;
+                    (g.d[0], g.d[1]) = (path, 2);
+                    if matches!(self.io_call(h, ci, 0x8D, &mut g), Out::Done) {
+                        (g.d[0], g.d[1]) = (path, g.d[2]);
+                        let _ = self.io_call(h, ci, 0x88, &mut g);
+                    }
+                }
+            }
+            return Out::Done;
+        }
+        let fp = match func {
+            0x06 | 0x0F => Self::stack_arg(h, r, 1),
+            0x08 => Self::stack_arg(h, r, 0),
+            0x11 | 0x12 => r.d[1],
+            _ => r.d[0],
+        };
+        if !self.srq_blocks.iter().any(|b| b.0 == ci && b.1 == fp) {
+            // the standard streams live in the title's own memory
+            r.d[0] = if matches!(func, 0x06 | 0x08 | 0x0F) { 0 } else { EOF };
+            return Out::Done;
+        }
+        let path = h.read_u32(fp + PATH);
+        let mut x = *r;
+        x.d[0] = path;
+        match func {
+            0x06 | 0x0F => {
+                let (size, count) = (r.d[1], Self::stack_arg(h, r, 0));
+                (x.a[0], x.d[1]) = (r.d[0], size.saturating_mul(count));
+                let call = if func == 0x06 { 0x89 } else { 0x8A };
+                let done = x.d[1] != 0 && matches!(self.io_call(h, ci, call, &mut x), Out::Done);
+                let n = if done { x.d[1] } else { 0 };
+                r.d[0] = n / size.max(1);
+            }
+            0x08 => {
+                (x.a[0], x.d[1]) = (r.d[0], r.d[1].saturating_sub(1));
+                match self.io_call(h, ci, 0x8B, &mut x) {
+                    Out::Done if x.d[1] > 0 => h.write_u8(r.d[0] + x.d[1], 0),
+                    _ => r.d[0] = 0,
+                }
+            }
+            0x09 | 0x12 => {
+                // one byte through the first byte of the stream's block
+                h.write_u8(fp, r.d[0] as u8);
+                (x.a[0], x.d[1]) = (fp, 1);
+                let call = if func == 0x09 { 0x89 } else { 0x8A };
+                let c = r.d[0] & 0xFF;
+                r.d[0] = match self.io_call(h, ci, call, &mut x) {
+                    Out::Done if x.d[1] == 1 => if func == 0x09 { h.read_u8(fp) as u32 } else { c },
+                    _ => EOF,
+                };
+            }
+            0x11 => {
+                let n = (0..0x1_0000).find(|&i| h.read_u8(r.d[0] + i) == 0).unwrap_or(0);
+                (x.a[0], x.d[1]) = (r.d[0], n);
+                r.d[0] = if n == 0 || matches!(self.io_call(h, ci, 0x8A, &mut x), Out::Done) { 0 } else { EOF };
+            }
+            0x04 | 0x05 => {
+                let (mut to, from) = if func == 0x04 { (r.d[1], Self::stack_arg(h, r, 0)) } else { (0, 0) };
+                if from != 0 {
+                    x.d[1] = if from == 1 { 5 } else { 2 };
+                    if !matches!(self.io_call(h, ci, 0x8D, &mut x), Out::Done) {
+                        r.d[0] = EOF;
+                        return Out::Done;
+                    }
+                    to = to.wrapping_add(x.d[2]);
+                }
+                (x.d[0], x.d[1]) = (path, to);
+                r.d[0] = if matches!(self.io_call(h, ci, 0x88, &mut x), Out::Done) { 0 } else { EOF };
+            }
+            0x16 => {
+                x.d[1] = 5;
+                r.d[0] = if matches!(self.io_call(h, ci, 0x8D, &mut x), Out::Done) { x.d[2] } else { EOF };
+            }
+            0x15 => {
+                r.d[0] = if matches!(self.io_call(h, ci, 0x8F, &mut x), Out::Done) { 0 } else { EOF };
+                self.cio_free(fp);
+            }
+            // flush: nothing waits
+            _ => r.d[0] = 0,
+        }
+        Out::Done
     }
 
     // sprintf(buf, fmt, ...): arguments follow on the stack; an int takes a long slot (a word variable pushed as a long prints by its value).
