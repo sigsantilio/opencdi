@@ -13,7 +13,7 @@ use crate::ucm::{Fct, Gc, Lct, MapOut, SoundMap, Ucm};
 use crate::volume::{DirEntry, Volume};
 use std::collections::{HashMap, VecDeque};
 
-pub const VERSION: u32 = 25;
+pub const VERSION: u32 = 26;
 const MAGIC: &[u8; 4] = b"SYSK";
 
 pub struct Reader<'a> {
@@ -165,7 +165,7 @@ macro_rules! st_struct {
 }
 
 st_struct!(Regs { d, a, pc, ccr, sup });
-st_struct!(Proc { pid, parent, state, regs, name, block, module, paths, icpt, mask, pending, frames, prio, nest, late, sig_room, traps, sysnum, lib });
+st_struct!(Proc { pid, parent, state, regs, name, block, module, paths, icpt, mask, pending, frames, prio, nest, late, sig_room, traps, sysnum, lib, dirs });
 st_struct!(Event { id, name, value, links, wait_inc, sig_inc });
 st_struct!(Alarm { id, pid, sig, due, period, routine });
 st_struct!(Bank { color, free, sys });

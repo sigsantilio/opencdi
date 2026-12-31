@@ -155,6 +155,7 @@ impl Kernel {
             traps: [None; 16],
             sysnum: false,
             lib: None,
+            dirs: Default::default(),
         };
         if self.procs.len() <= pid {
             self.procs.resize_with(pid + 1, || None);

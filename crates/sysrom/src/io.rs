@@ -437,6 +437,22 @@ impl Kernel {
             // I$ChgDir leaves a0 at the start of the name
             0x86 => {
                 self.extra_lines += if h.mono4() { 0 } else { 23 };
+                // OS-9 Technical Manual, I$ChgDir: mode bit 2 changes the execution directory, bits 0 and 1 the data directory
+                let name = cstr(h, r.a[0], 64);
+                let exec = r.d[0] & 4 != 0;
+                let dir = self.in_dir(ci, &name, exec);
+                if let (Target::CdPath(p), Some(vol)) = (resolve(&dir), self.io.vol.clone()) {
+                    if !p.trim_matches('/').is_empty() && !vol.lookup(h, None, &p).is_some_and(|e| e.dir) {
+                        return Out::Err(E_PNNF);
+                    }
+                }
+                let dirs = &mut self.procs[ci].as_mut().unwrap().dirs;
+                if exec {
+                    dirs.1 = dir.clone();
+                }
+                if r.d[0] & 3 != 0 {
+                    dirs.0 = dir;
+                }
                 Out::Done
             }
             0x8F => {
@@ -484,12 +500,23 @@ impl Kernel {
         }
     }
 
+    // A name without a leading slash counts from the current directory (OS-9 Technical Manual, path lists).
+    pub(crate) fn in_dir(&self, ci: usize, name: &str, exec: bool) -> String {
+        let dirs = self.procs[ci].as_ref().map(|p| &p.dirs);
+        let dir = dirs.map_or("", |d| if exec { &d.1 } else { &d.0 });
+        match !name.starts_with('/') && !dir.is_empty() && matches!(resolve(name), Target::CdPath(_)) {
+            true => format!("{}/{name}", dir.trim_end_matches('/')),
+            false => name.to_string(),
+        }
+    }
+
     fn io_open(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs, create: bool) -> Out {
         let name = cstr(h, r.a[0], 64);
         if let Some(di) = self.guest_desc(h, &name) {
             return self.gio_open(h, ci, r, di);
         }
-        let dev = match resolve(&name) {
+        let full = self.in_dir(ci, &name, r.d[0] & 4 != 0);
+        let dev = match resolve(&full) {
             Target::Dev(d) => d,
             Target::Nv(f) => {
                 let mut w = NvWin(h);

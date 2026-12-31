@@ -187,6 +187,8 @@ pub struct Proc {
     pub sysnum: bool,
     // A library call that waits for a cartridge's driver: function, position it asked for, registers at the call.
     pub lib: Option<(u16, (u32, Regs))>,
+    // The current data and execution directories, empty for the top one of the disc.
+    pub dirs: (String, String),
 }
 
 impl Proc {
@@ -1911,7 +1913,7 @@ impl Kernel {
         self.pooled = false;
         match call {
             0x00 => self.f_link(h, r),
-            0x01 => self.f_load(h, r),
+            0x01 => self.f_load(h, ci, r),
             0x02 => self.f_unlink(h, r),
             0x03 => self.f_fork(h, ci, r, false),
             0x04 => self.f_wait(ci, r),
@@ -2700,8 +2702,9 @@ impl Kernel {
         Out::Done
     }
 
-    fn f_load(&mut self, h: &mut dyn Host, r: &mut Regs) -> Out {
-        let name = cstr(h, r.a[0], 64);
+    pub(crate) fn f_load(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs) -> Out {
+        let given = cstr(h, r.a[0], 64);
+        let name = self.in_dir(ci, &given, true);
         let data = match self.io.read_whole_file(h, &name) {
             Some(d) => d,
             None => {
@@ -2745,7 +2748,7 @@ impl Kernel {
                 r.d[1] = (r.d[1] & 0xFFFF_0000) | e.hdr.attr_rev as u32;
                 r.a[1] = e.addr + e.hdr.exec;
                 r.a[2] = e.addr;
-                self.name_end(r, name.len());
+                self.name_end(r, given.len());
                 Out::Done
             }
             Err(e) => Out::Err(e),
@@ -2787,7 +2790,7 @@ impl Kernel {
         let leaf = name.rsplit('/').next().unwrap_or("").to_string();
         let ent = match self.dir.find(&leaf) {
             Some(i) => i,
-            None => match self.io.read_whole_file(h, &name).and_then(|d| self.load_file(h, &d, 0).ok()) {
+            None => match self.io.read_whole_file(h, &self.in_dir(ci, &name, true)).and_then(|d| self.load_file(h, &d, 0).ok()) {
                 Some(i) => {
                     self.dir.entries[i].links = 0;
                     i
@@ -2888,6 +2891,7 @@ impl Kernel {
             traps: [None; 16],
             sysnum: regs.sup,
             lib: None,
+            dirs: self.procs[ci].as_ref().unwrap().dirs.clone(),
         };
         if pid >= self.procs.len() {
             self.procs.resize_with(pid + 1, || None);

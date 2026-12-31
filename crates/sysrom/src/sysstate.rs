@@ -429,6 +429,7 @@ impl Kernel {
             traps: [None; 16],
             sysnum: false,
             lib: None,
+            dirs: Default::default(),
         }
     }
 
