@@ -12,8 +12,10 @@ const DEVICE_LINES_490: &str = "90:/mv:RV=\"CTP3\":\r91:/ma:RV=\"CTP3\":\r30:RAM
 // both halves share the driver's storage, which the kernel gives out per port address (OS-9 Technical Manual, pipe devices)
 const PORT: u32 = 0xE0_4000;
 // An empty data module: the kernel looks through unused space more slowly than through a module, so this gives the original's start-up time (call logs of both boards)
-const FILLER: usize = 141_030;
-const FILLER_490: usize = 133_770;
+const FILLER: usize = 140_920;
+const FILLER_490: usize = 133_660;
+// Star Trek II (a Video CD) links a program of this name to learn whether the cartridge knows Video CDs, and places its film by the answer; run, it ends at once
+const VIDEO_CD: &str = "start     moveq #0,d1\n          os9 F_Exit\n";
 // OS-9 Technical Manual: M$Opt
 const M_OPTIONS: u32 = 0x48;
 
@@ -52,13 +54,13 @@ fn code(name: &str, kind: u16, source: &str, impeg: bool) -> Result<Vec<u8>, Str
     Ok(module(name, kind, 0xA001, 0x40, &[(0x30, &at.to_be_bytes()), (0x38, &storage.to_be_bytes())], &body))
 }
 
-// The first program: empty tables of initialised data (the kernel refuses one 8-byte block for both), 1 KB for its stack, and a revision above the player's own (OS-9 Technical Manual, program modules).
-fn program(name: &str, source: &str, impeg: bool) -> Result<Vec<u8>, String> {
+// A program with empty tables of initialised data (the kernel refuses one 8-byte block for both) and 1 KB for its stack (OS-9 Technical Manual, program modules).
+fn program(name: &str, source: &str, impeg: bool, attr: u16) -> Result<Vec<u8>, String> {
     let at = body_at(name, 0x48);
     let (body, _) = asm68::assemble(&format!("{EQUATES}\n{source}"), at + 24, &[("IMPEG", impeg as i64)]).map_err(|e| format!("{name}: {e}"))?;
     let body = [&[0u8; 24][..], &body].concat();
     let (entry, data, refs, stack) = ((at + 24).to_be_bytes(), at.to_be_bytes(), (at + 8).to_be_bytes(), 0x400u32.to_be_bytes());
-    Ok(module(name, 0x0101, 0x80FF, 0x48, &[(0x30, &entry), (0x38, &stack), (0x3C, &stack), (0x40, &data), (0x44, &refs)], &body))
+    Ok(module(name, 0x0101, attr, 0x48, &[(0x30, &entry), (0x38, &stack), (0x3C, &stack), (0x40, &data), (0x44, &refs)], &body))
 }
 
 fn descriptor(name: &str, audio: bool) -> Vec<u8> {
@@ -81,12 +83,14 @@ fn descriptor(name: &str, audio: bool) -> Vec<u8> {
 pub fn build(impeg: bool) -> Result<Vec<u8>, String> {
     let lines = [if impeg { DEVICE_LINES_490 } else { DEVICE_LINES }.as_bytes(), &[0]].concat();
     let at = body_at("csd_film", 0x34);
-    let mut rom = program("sysgo", include_str!("sysgo.s"), impeg)?;
+    // A revision above the player's own makes the kernel take this first program
+    let mut rom = program("sysgo", include_str!("sysgo.s"), impeg, 0x80FF)?;
     rom.extend(module("csd_film", 0x0500, 0x8001, 0x34, &[(0x30, &at.to_be_bytes())], &lines));
     rom.extend(descriptor("mv", false));
     rom.extend(descriptor("ma", true));
     rom.extend(code("ocfilm", 0x0D01, include_str!("manager.s"), impeg)?);
     rom.extend(code("ocmpeg", 0x0E01, include_str!("driver.s"), impeg)?);
+    rom.extend(program("vcd", VIDEO_CD, impeg, 0x8000)?);
     rom.extend(module("ocfill", 0x0400, 0x8001, 0x34, &[], &vec![0; if impeg { FILLER_490 } else { FILLER }]));
     rom.resize(SIZE, 0xFF);
     Ok(rom)
@@ -98,7 +102,7 @@ mod tests {
     use crate::module;
 
     #[test]
-    fn both_images_hold_seven_good_modules_back_to_back() {
+    fn both_images_hold_eight_good_modules_back_to_back() {
         for impeg in [false, true] {
             let rom = build(impeg).unwrap_or_else(|e| panic!("{e}"));
             let (mut at, mut names) = (0, Vec::new());
@@ -109,7 +113,7 @@ mod tests {
                 names.push(module::parse(m, true).unwrap().name);
                 at += size;
             }
-            assert_eq!(names, ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg", "ocfill"]);
+            assert_eq!(names, ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg", "vcd", "ocfill"]);
             assert_eq!(rom.len(), SIZE);
         }
     }
