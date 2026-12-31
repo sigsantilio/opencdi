@@ -111,7 +111,7 @@ impl Kernel {
     // One library call; the function number is the word after the trap.
     pub fn cio_call(&mut self, h: &mut dyn Host, ci: usize, func: u16, r: &mut Regs) -> Out {
         let o = self.cio_inner(h, ci, func, r);
-        if matches!(o, Out::Switched) {
+        if matches!(o, Out::Switched | Out::Block(_)) {
             return o;
         }
         // Typical times of library calls made by titles.
@@ -199,6 +199,11 @@ impl Kernel {
                 };
                 match self.io_call(h, ci, call, &mut x) {
                     Out::Switched => return self.cio_wait(ci, func, 0, *r),
+                    // a wait at a pipe makes the whole call again
+                    Out::Block(s) => {
+                        r.pc = x.pc;
+                        return Out::Block(s);
+                    }
                     Out::Done => r.d[0] = x.d[1],
                     _ => fail(r),
                 }

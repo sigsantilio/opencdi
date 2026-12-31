@@ -1805,7 +1805,7 @@ impl Kernel {
                 Dev::Kb => if mono4 { 840 } else { 960 },
                 // Inferred for the fmvconf device
                 Dev::Nvr { .. } | Dev::NvrFile { .. } => 450,
-                Dev::Term => 55,
+                Dev::Term | Dev::Serial { .. } | Dev::Pipe { .. } => 55,
             };
         }
         tenths / 10

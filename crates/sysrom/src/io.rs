@@ -23,6 +23,10 @@ pub enum Dev {
     Vid,
     Kb,
     Guest(usize),
+    // the serial port with nothing connected: its option section as last set
+    Serial { opts: Vec<u8> },
+    // a pipe: name (empty for an unnamed one), waiting bytes, room, process and signal for data ready
+    Pipe { name: String, data: Vec<u8>, room: u32, sig: Option<(u16, u16)> },
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +53,11 @@ pub struct Io {
     // the key driver's static storage on the 220, held while a key path is open
     pub key_mem: Option<(u32, u32)>,
 }
+
+// OS-9 Technical Manual, Creating Pipes: the buffer without a size of its own
+const PIPE_BYTES: u32 = 90;
+// own choice: how often a waiting pipe user looks again
+const PIPE_WAIT_LINES: u64 = 4;
 
 pub struct NvWin<'a>(pub &'a mut dyn Host);
 
@@ -126,8 +135,10 @@ impl Io {
     pub fn close(&mut self, _h: &mut dyn Host, pi: usize) -> Vec<(u32, u32)> {
         if let Some(slot) = self.paths.get_mut(pi) {
             if let Some(p) = slot {
-                p.refs -= 1;
-                if p.refs == 0 {
+                p.refs = p.refs.saturating_sub(1);
+                // OS-9 Technical Manual (Pipes, Close): a named pipe that still holds data stays for a later reader
+                let kept = matches!(&p.dev, Dev::Pipe { name, data, .. } if !name.is_empty() && !data.is_empty());
+                if p.refs == 0 && !kept {
                     let Some(p) = slot.take() else { return Vec::new() };
                     let mut mem = p.mem;
                     if matches!(p.dev, Dev::Vid | Dev::Ptr) && !self.display_open() {
@@ -203,6 +214,7 @@ enum Target {
     Dev(Dev),
     Nv(String),
     CdPath(String),
+    Pipe(String),
 }
 
 fn resolve(name: &str) -> Target {
@@ -216,7 +228,10 @@ fn resolve(name: &str) -> Target {
             "vid" => Target::Dev(Dev::Vid),
             "pck2" | "pck" | "kb1" => Target::Dev(Dev::Kb),
             "ptr" | "pt2" => Target::Dev(Dev::Ptr),
-            "t2" | "term" | "slave" | "pipe" => Target::Dev(Dev::Term),
+            "pipe" => Target::Pipe(sub.to_ascii_lowercase()),
+            // the baud rate code of 9,600 is the only option that is not zero; observed: WEB-i reads and sets the options of /t2
+            "t2" => Target::Dev(Dev::Serial { opts: (0..128).map(|i| if i == 21 { 0x0E } else { 0 }).collect() }),
+            "term" | "slave" => Target::Dev(Dev::Term),
             "cd" => Target::CdPath(volume::plain(sub)),
             _ => Target::CdPath(volume::plain(name)),
         }
@@ -559,6 +574,26 @@ impl Kernel {
                     }
                 }
             }
+            // OS-9 Technical Manual (Pipes): a create of a name that exists gives E$CEF, an open shares the path of the create, 90 bytes unless mode bit 5 gives a size in d2
+            Target::Pipe(p) => {
+                let made = self.io.paths.iter().position(|q| matches!(q.as_ref().map(|q| &q.dev), Some(Dev::Pipe { name, .. }) if !p.is_empty() && *name == p));
+                match (made, create || p.is_empty()) {
+                    (Some(_), true) => return Out::Err(E_CEF),
+                    (None, false) => {
+                        r.a[0] += name.len() as u32;
+                        return Out::Err(E_PNNF);
+                    }
+                    (Some(pi), false) => {
+                        self.io.dup(pi);
+                        r.d[0] = self.alloc_path_no(ci, pi);
+                        r.a[0] += name.len() as u32;
+                        return Out::Done;
+                    }
+                    (None, true) => {}
+                }
+                let room = if create && r.d[0] & 0x20 != 0 && r.d[2] != 0 { r.d[2] } else { PIPE_BYTES };
+                Dev::Pipe { name: p, data: Vec::new(), room, sig: None }
+            }
             Target::CdPath(p) => {
                 let Some(vol) = self.io.vol.clone() else {
                     r.a[0] += name.len() as u32;
@@ -628,7 +663,78 @@ impl Kernel {
         let n = self.alloc_path_no(ci, pi);
         // The path number fills the whole of d0 (a title may keep it as a long).
         r.d[0] = n;
-        r.a[0] += name.len() as u32;
+        // observed (400 opens in the logs of both boards): behind the name, but behind `/cd` for `/cd@` and behind the slash for `/ap`
+        r.a[0] += match name.as_str() {
+            "/cd@" | "cd@" => name.len() as u32 - 1,
+            "/ap" => 1,
+            _ => name.len() as u32,
+        };
+        Out::Done
+    }
+
+    // Bytes out of a pipe; the caller waits while fewer are there than it wants and another path holder can send more (OS-9 Technical Manual, Pipes).
+    fn pipe_read(&mut self, h: &mut dyn Host, pi: usize, r: &mut Regs, line: bool) -> Out {
+        let Some(PathEnt { dev: Dev::Pipe { data, room, .. }, refs, .. }) = self.io.paths[pi].as_mut() else { return Out::Err(E_BPNUM) };
+        let cr = data.iter().position(|&b| line && b == b'\r').map(|i| i + 1);
+        let n = (r.d[1] as usize).min(cr.unwrap_or(usize::MAX));
+        if data.len() < n.min(*room as usize) && *refs > 1 {
+            // the wait ends behind the call, so the call itself is made again from one step earlier
+            r.pc = r.pc.wrapping_sub(4);
+            return Out::Block(crate::kernel::State::Until(h.cycles() + PIPE_WAIT_LINES * h.cycles_per_line() as u64));
+        }
+        if data.is_empty() && n > 0 {
+            return Out::Err(E_EOF);
+        }
+        let out: Vec<u8> = data.drain(..n.min(data.len())).collect();
+        out.iter().enumerate().for_each(|(i, &b)| h.write_u8(r.a[0] + i as u32, b));
+        r.d[1] = out.len() as u32;
+        Out::Done
+    }
+
+    // Bytes into a pipe; a full one makes the writer wait, and data that arrives sends the signal of SS_SSig once.
+    fn pipe_write(&mut self, h: &mut dyn Host, pi: usize, r: &mut Regs, line: bool) -> Out {
+        let Some(PathEnt { dev: Dev::Pipe { name, data, room, sig }, refs, .. }) = self.io.paths[pi].as_mut() else { return Out::Err(E_BPNUM) };
+        if r.d[1] as usize > (*room as usize).saturating_sub(data.len()) && !data.is_empty() {
+            if name.is_empty() && *refs == 1 {
+                return Out::Err(E_WRITE);
+            }
+            // the wait ends behind the call, so the call itself is made again from one step earlier
+            r.pc = r.pc.wrapping_sub(4);
+            return Out::Block(crate::kernel::State::Until(h.cycles() + PIPE_WAIT_LINES * h.cycles_per_line() as u64));
+        }
+        let mut n = 0;
+        while n < r.d[1] {
+            let b = h.read_u8(r.a[0] + n);
+            data.push(b);
+            n += 1;
+            if line && b == b'\r' {
+                break;
+            }
+        }
+        r.d[1] = n;
+        if let Some((pid, s)) = if n > 0 { sig.take() } else { None } {
+            self.ucm.sig_due.push((h.cycles(), pid, s));
+        }
+        Out::Done
+    }
+
+    // Status calls of a pipe (OS-9 Technical Manual, Pipes: SS_Ready, SS_Size, SS_EOF, SS_SSig and SS_Relea; the others do nothing).
+    fn pipe_stat(&mut self, h: &mut dyn Host, ci: usize, pi: usize, r: &mut Regs, set: bool) -> Out {
+        let pid = self.procs[ci].as_ref().unwrap().pid;
+        let Some(PathEnt { dev: Dev::Pipe { data, room, sig, .. }, .. }) = self.io.paths[pi].as_mut() else { return Out::Err(E_BPNUM) };
+        match (r.d[1] & 0xFFFF, set) {
+            (0x01, false) if data.is_empty() => return Out::Err(E_NOTRDY),
+            (0x01, false) => r.d[1] = data.len() as u32,
+            (0x02, false) => r.d[2] = *room,
+            (0x02, true) if r.d[2] == 0 => data.clear(),
+            (0x06, false) if data.is_empty() => return Out::Err(E_EOF),
+            (0x1A, true) if sig.is_some() => return Out::Err(E_NOTRDY),
+            (0x1A, true) if data.is_empty() => *sig = Some((pid, r.d[2] as u16)),
+            // on the next scanline, when this call is over
+            (0x1A, true) => self.ucm.sig_due.push((h.cycles(), pid, r.d[2] as u16)),
+            (0x1B, true) => *sig = sig.filter(|s| s.0 != pid),
+            _ => {}
+        }
         Out::Done
     }
 
@@ -636,6 +742,9 @@ impl Kernel {
         let Some(pi) = self.path_of(ci, r.d[0]) else { return Out::Err(E_BPNUM) };
         let want = r.d[1];
         let dev = self.io.paths[pi].as_ref().unwrap().dev.clone();
+        if let Dev::Pipe { .. } = dev {
+            return self.pipe_read(h, pi, r, line);
+        }
         let is_cd = matches!(dev, Dev::Cd { .. });
         let first = matches!(self.io.paths[pi].as_ref().map(|p| &p.dev), Some(Dev::Cd { pos: 0, .. }));
         let mut line_lines = 50;
@@ -800,7 +909,8 @@ impl Kernel {
                 };
                 Out::Done
             }
-            Dev::Term | Dev::Ptr => Out::Done,
+            Dev::Pipe { .. } => self.pipe_write(h, pi, r, line),
+            Dev::Term | Dev::Serial { .. } | Dev::Ptr => Out::Done,
             _ => Out::Err(E_UNKSVC),
         }
     }
@@ -809,6 +919,19 @@ impl Kernel {
         let Some(pi) = self.path_of(ci, r.d[0]) else { return Out::Err(E_BPNUM) };
         let code = (r.d[1] & 0xFFFF) as u16;
         let dev = self.io.paths[pi].as_ref().unwrap().dev.clone();
+        if let Dev::Pipe { .. } = dev {
+            return self.pipe_stat(h, ci, pi, r, set);
+        }
+        if let Some(Dev::Serial { opts }) = self.io.paths[pi].as_mut().map(|p| &mut p.dev) {
+            match (code, set) {
+                (0x00, true) => (0..opts.len()).for_each(|i| opts[i] = h.read_u8(r.a[0] + i as u32)),
+                (0x00, false) => (0..opts.len()).for_each(|i| h.write_u8(r.a[0] + i as u32, opts[i])),
+                // observed (WEB-i, 60,000 polls on the 220): no byte ever waits
+                (0x01, false) => return Out::Err(E_NOTRDY),
+                _ => {}
+            }
+            return Out::Done;
+        }
         match (code, &dev) {
             (0x02, Dev::Cd { e, .. }) => {
                 r.d[2] = e.size;

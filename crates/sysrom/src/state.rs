@@ -260,6 +260,16 @@ impl St for Dev {
             Dev::Vid => w.push(7),
             Dev::Kb => w.push(8),
             Dev::Guest(g) => (9u8, *g).put(w),
+            Dev::Serial { opts } => {
+                w.push(12);
+                opts.put(w)
+            }
+            Dev::Pipe { name, data, room, sig } => {
+                w.push(11);
+                name.put(w);
+                data.put(w);
+                (*room, *sig).put(w)
+            }
         }
     }
     fn get(r: &mut Reader) -> Result<Self, String> {
@@ -274,6 +284,8 @@ impl St for Dev {
             7 => Dev::Vid,
             8 => Dev::Kb,
             9 => Dev::Guest(St::get(r)?),
+            12 => Dev::Serial { opts: St::get(r)? },
+            11 => Dev::Pipe { name: St::get(r)?, data: St::get(r)?, room: St::get(r)?, sig: St::get(r)? },
             _ => return Err("kernel state: bad device".into()),
         })
     }
