@@ -143,9 +143,9 @@ impl CdiBus {
         self.sys_ram.fill(0);
         self.dvc.reset();
         let has_disc = self.cdrom.is_some();
-        let is_data = self.cdrom.as_ref().map_or(false, |c| c.tracks.iter().any(|t| (t.control & 0x40) != 0));
+        let is_bridge = self.cdrom.as_ref().is_some_and(|c| c.disc_type == 0x20);
         self.slave.reset();
-        self.slave.set_disc_inserted(has_disc, is_data);
+        self.slave.set_disc_inserted(has_disc, is_bridge);
         self.scc_timer = SccTimer::new();
         self.dma = SccDma::new();
         self.scc_uart_cmd = 0;
@@ -289,9 +289,9 @@ impl CdiBus {
 
     pub fn load_cdrom<P: AsRef<Path>>(&mut self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let cd = CdRom::open(path)?;
-        let is_data = cd.tracks.iter().any(|t| (t.control & 0x40) != 0);
+        let is_bridge = cd.disc_type == 0x20;
         self.cdrom = Some(cd);
-        self.slave.set_disc_inserted(true, is_data);
+        self.slave.set_disc_inserted(true, is_bridge);
         if let Some(m) = self.mono4.as_deref_mut() {
             m.ikat.set_disc_present(true);
         }
@@ -300,12 +300,12 @@ impl CdiBus {
 
     pub fn change_disc<P: AsRef<Path>>(&mut self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let cd = CdRom::open(path)?;
-        let is_data = cd.tracks.iter().any(|t| (t.control & 0x40) != 0);
+        let is_bridge = cd.disc_type == 0x20;
         self.cdrom = Some(cd);
         self.cdic.curr_lba = 0;
         self.cdic.command = 0;
         self.cdic.disc_command = 0;
-        self.slave.notify_disc_swapped(is_data);
+        self.slave.notify_disc_swapped(is_bridge);
         if let Some(m) = self.mono4.as_deref_mut() {
             m.ikat.set_disc_present(true);
             (m.ciap.drive_active, m.ciap.byteswap) = (false, false);
