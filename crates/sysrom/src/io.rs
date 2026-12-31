@@ -984,12 +984,17 @@ impl Kernel {
                 r.d[2] = nrf::free_space(&mut NvWin(h));
                 return Out::Done;
             }
-            (0x00, Dev::NvrFile { .. }) | (0x00, Dev::Cd { .. }) => {
+            // no option of these devices changes anything here
+            (0x00, Dev::NvrFile { .. } | Dev::Nvr { .. } | Dev::Cd { .. }) if set => return Out::Done,
+            (0x00, Dev::NvrFile { .. } | Dev::Nvr { .. } | Dev::Cd { .. }) => {
                 for i in 0..128 {
                     h.write_u8(r.a[0] + i, 0);
                 }
-                if matches!(dev, Dev::NvrFile { .. }) {
-                    h.write_u8(r.a[0], 0x0A); // Device type 0x0A in the option section.
+                if !matches!(dev, Dev::Cd { .. }) {
+                    // Device type, not contiguous, size of the NVRAM; observed: cdinterlink takes the size from the word at 2 of the device path
+                    h.write_u8(r.a[0], 0x0A);
+                    let size = nrf::Store::area(&mut NvWin(h));
+                    h.write_u16(r.a[0] + 2, size as u16);
                 }
                 // Green Book figure VII.24 (device class 5, bytes per error bit, discs, channel mask, file name); the library reads a directory only from class 1 or 5
                 if let Dev::Cd { e, .. } = &dev {
