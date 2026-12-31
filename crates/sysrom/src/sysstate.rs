@@ -71,7 +71,7 @@ impl Kernel {
         }
         let Some((sys, _)) = self.mem.alloc(0x80, TABLE_BYTES) else { return false };
         let Some((usr, _)) = self.mem.alloc(0x80, TABLE_BYTES) else { return false };
-        let Some(hs) = self.mem.alloc(0x80, HOOK_STACK) else { return false };
+        let hs = (crate::layout::hook_stack_top(h.mono4(), self.cart.is_some()) - HOOK_STACK, HOOK_STACK);
         for c in 0..256u32 {
             let s = self.stub_addr(c as u16);
             h.write_u32(sys + c * 4, s);

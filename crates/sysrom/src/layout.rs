@@ -36,6 +36,16 @@ pub fn system_extents(mono4: bool, cart: bool) -> (&'static [(u32, u32)], Option
     }
 }
 
+// Top of the stack a title's own interrupt-time routine starts on, in the system's extents (observed: The Apprentice on both boards, Uncover with a cartridge on both; Uncover's routine compares it with the end of its program's stack).
+pub fn hook_stack_top(mono4: bool, cart: bool) -> u32 {
+    match (mono4, cart) {
+        (false, false) => 0x27_F19C,
+        (true, false) => 0x27_F34C,
+        (false, true) => 0xDF_F33C,
+        (true, true) => 0xDF_F19C,
+    }
+}
+
 // 220 board: the extent that is free once the disc driver was attached again.
 pub const REATTACH_HOLE: u32 = 0x27_F900;
 
