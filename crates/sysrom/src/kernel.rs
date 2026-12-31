@@ -856,6 +856,7 @@ impl Kernel {
             // 3 to 4 lines
             0x32 => 3,
             0x1D => 77,
+            0x19 => 7,
             0x01 => 0,
             0x03 => 584,
             _ => 0,
@@ -986,8 +987,8 @@ impl Kernel {
                     p.regs.pc = p.regs.pc.wrapping_add(4);
                     p.state = State::Ready;
                 }
+                // observed (6,645 endless sleeps on both boards): d0 comes back as it was
                 State::SleepForever => {
-                    p.regs.d[0] = 0;
                     p.regs.pc = p.regs.pc.wrapping_add(4);
                     p.state = State::Ready;
                 }
@@ -1021,8 +1022,9 @@ impl Kernel {
             return;
         }
         if matches!(p.state, State::Sleep(_) | State::SleepForever) {
-            let w = if let State::Sleep(w) = p.state { w } else { tick };
-            p.regs.d[0] = w.saturating_sub(tick) as u32;
+            if let State::Sleep(w) = p.state {
+                p.regs.d[0] = w.saturating_sub(tick) as u32;
+            }
             p.regs.pc = p.regs.pc.wrapping_add(4);
             p.state = State::Ready;
         }
@@ -1956,6 +1958,10 @@ impl Kernel {
                 Out::Done
             }
             0x0A => self.f_sleep(h, ci, r),
+            // F$SUser: there is one user; F$CCtl: the processor has no cache
+            0x1C | 0x5A => Out::Done,
+            // F$STrap; the program's routines for its own errors are taken but never run: such an error ends the program
+            0x0E => Out::Done,
             0x0C => {
                 // F$ID fills the whole of d0 and d2.
                 r.d[0] = ci as u32;
@@ -1977,6 +1983,7 @@ impl Kernel {
             0x10 => self.f_prsnam(h, r),
             0x15 => self.f_time(h, r),
             0x18 => self.f_gprdsc(h, ci, r),
+            0x19 => self.f_gblkmp(h, r),
             0x1D => self.f_unload(h, r),
             0x1E => self.f_rte(h, ci, r),
             0x21 => {
@@ -2482,7 +2489,8 @@ impl Kernel {
                 e.links += 1;
                 // F$Link and F$Load fill the whole of d0.
                 r.d[0] = e.hdr.type_lang as u32;
-                r.d[1] = (r.d[1] & 0xFFFF_0000) | e.hdr.attr_rev as u32;
+                // observed (38 links and data modules made on both boards): all of d1 is written
+                r.d[1] = e.hdr.attr_rev as u32;
                 r.a[1] = e.addr + e.hdr.exec;
                 r.a[2] = e.addr;
                 self.name_end(r, name.len());
@@ -2513,7 +2521,7 @@ impl Kernel {
         };
         let e = &self.dir.entries[i];
         r.d[0] = (r.d[0] & 0xFFFF_0000) | e.hdr.type_lang as u32;
-        r.d[1] = (r.d[1] & 0xFFFF_0000) | e.hdr.attr_rev as u32;
+        r.d[1] = e.hdr.attr_rev as u32;
         r.a[1] = e.addr + e.hdr.exec;
         r.a[2] = e.addr;
         self.name_end(r, name.len());
@@ -2679,6 +2687,17 @@ impl Kernel {
     // OS-9 Technical Manual F$Load: d1 counts only with bit 7 of d0; colour 1 gives E$NoRAM without a cartridge and loads with one
     pub(crate) fn load_color(r: &Regs) -> u8 {
         if r.d[0] & 0x80 != 0 { r.d[1] as u8 } else { 0 }
+    }
+
+    // F$GBlkMp (OS-9 Technical Manual): the free blocks of general memory as address and size, a zero behind them.
+    fn f_gblkmp(&mut self, h: &mut dyn Host, r: &mut Regs) -> Out {
+        let free: Vec<(u32, u32)> = self.mem.banks.iter().filter(|b| !b.sys).flat_map(|b| b.free_list()).collect();
+        let list = free.iter().flat_map(|f| [f.0, f.1]).chain([0]);
+        list.take(r.d[1] as usize / 4).enumerate().for_each(|(i, v)| h.write_u32(r.a[0] + i as u32 * 4, v));
+        // observed (HAL90 and Demo Disc 1.2 with a cartridge on both boards): 0x1FF600 bytes at start-up; without one the half of it is inferred
+        let total = if self.cart.is_some() { 0x1F_F600 } else { 0xF_F600 };
+        (r.d[0], r.d[1], r.d[2], r.d[3]) = (0x10, free.len() as u32, total, free.iter().map(|f| f.1).sum());
+        Out::Done
     }
 
     fn f_load(&mut self, h: &mut dyn Host, r: &mut Regs) -> Out {
