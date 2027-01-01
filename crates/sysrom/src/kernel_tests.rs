@@ -1978,6 +1978,29 @@ fn a_sector_change_of_a_sound_map_takes_time_from_the_running_title() {
 }
 
 #[test]
+fn the_signal_of_a_sound_map_started_by_the_interrupt_comes_after_its_time_is_taken_from_the_title() {
+    let (mut h, mut k) = started();
+    k.cost = true;
+    let ci = k.cur.unwrap();
+    let line = h.cycles_per_line() as u64;
+    let mut r = Regs::default();
+    (r.d[1], r.d[2], r.d[3], r.d[4]) = (0x3B, 0, 4, 18);
+    assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
+    h.write_u32(0x7000, 0x0000_0133);
+    for _ in 0..2 {
+        (r.d[1], r.d[2], r.d[3], r.a[0]) = (0x3B, 1, 1, 0x7000);
+        assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
+    }
+    k.ucm.sig_due.clear();
+    k.procs[ci].as_mut().unwrap().pending.clear();
+    h.bus.cycles += 4032 * 75 * 200_000 / 18900;
+    k.run_map_out(&mut h);
+    let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("the title still runs") };
+    assert_eq!(((t - h.cycles()) / line, k.ucm.sig_due.len()), (38, 1));
+    assert_eq!((k.ucm.sig_due[0].0 - h.cycles()) / line, 38);
+}
+
+#[test]
 fn an_open_of_a_missing_name_takes_longer_and_does_not_read_its_mode_as_a_path() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);

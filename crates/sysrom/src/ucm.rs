@@ -15,6 +15,7 @@ pub const LINK_SLOT: u32 = 7;
 const RUN_EXTRA: u32 = 11;
 // The title's first call comes 17 lines after the display interrupt, about 14 lines more than an immediate signal
 pub(crate) const SIG_LATENCY_LINES: u64 = 14;
+const MAP_SIGNAL_LINES: u64 = 38;
 const SIG_ASK_LINES: u64 = 6;
 const TICK_SIGNAL_LINES: u64 = 3;
 pub const TITLE_COLUMNS: u32 = 8;
@@ -381,8 +382,8 @@ impl Kernel {
         (per_channel * 75 * h.cycles_per_sector() as u64 / rate as u64).max(1)
     }
 
-    // Starts a map at cycle `at`.
-    fn map_begin(&mut self, h: &mut dyn Host, (idx, asy, pid): (usize, u32, u16), at: u64) {
+    // Starts a map at cycle `at`; `next` when the sound interrupt starts it, not a call.
+    fn map_begin(&mut self, h: &mut dyn Host, (idx, asy, pid): (usize, u32, u16), at: u64, next: bool) {
         let desc = self.ucm.maps[idx].desc;
         let (left, g0) = (Self::map_passes(h, desc), Self::map_region(h, desc).0);
         let len = self.map_emit(h, idx, g0);
@@ -391,7 +392,7 @@ impl Kernel {
         self.map_position(h, &m);
         // A map of one sector is finished when it starts
         if self.last_sector(h, &m) {
-            self.map_finished(h, &mut m);
+            self.map_finished(h, &mut m, next);
         }
         self.ucm.map_out = Some(m);
     }
@@ -411,11 +412,11 @@ impl Kernel {
     pub fn map_out_start(&mut self, h: &mut dyn Host, idx: usize, asy: u32, pid: u16) {
         let Some(mut m) = self.ucm.map_out.clone() else {
             let now = h.cycles();
-            return self.map_begin(h, (idx, asy, pid), now);
+            return self.map_begin(h, (idx, asy, pid), now, false);
         };
         // A new map cuts the old one off at the next sector, and the old one's block is marked finished at the call.
         if !m.signalled && !self.last_sector(h, &m) {
-            self.map_finished(h, &mut m);
+            self.map_finished(h, &mut m, false);
             self.ucm.map_out = Some(m);
         }
         self.ucm.map_pending = Some((idx, asy, pid));
@@ -435,7 +436,7 @@ impl Kernel {
         m.left == 1 && m.group >= Self::map_region(h, self.ucm.maps[m.idx].desc).1
     }
 
-    fn map_finished(&mut self, h: &mut dyn Host, m: &mut MapOut) {
+    fn map_finished(&mut self, h: &mut dyn Host, m: &mut MapOut, irq: bool) {
         m.signalled = true;
         if m.asy == 0 {
             return;
@@ -443,7 +444,14 @@ impl Kernel {
         let stat = h.read_u16(m.asy);
         h.write_u16(m.asy, stat | 1);
         let sig = h.read_u16(m.asy + 2);
-        if sig != 0 {
+        if sig == 0 {
+            return;
+        }
+        // The sound interrupt takes its time from the title, the signal goes after it
+        if irq && self.cost && !h.mono4() {
+            self.interrupt_lines(h, MAP_SIGNAL_LINES);
+            self.ucm.sig_due.push((h.cycles() + MAP_SIGNAL_LINES * h.cycles_per_line() as u64, m.pid, sig));
+        } else {
             self.send_signal(h, m.pid, sig);
         }
     }
@@ -456,7 +464,7 @@ impl Kernel {
                 return;
             }
             if let Some(next) = self.ucm.map_pending.take() {
-                self.map_begin(h, next, m.due);
+                self.map_begin(h, next, m.due, true);
                 if let Some(m) = self.ucm.map_out.as_mut() {
                     m.queued = true;
                 }
@@ -471,15 +479,14 @@ impl Kernel {
                     }
                 }
                 m.due += self.map_emit(h, m.idx, m.group);
-                // About 8 and 6 lines from the computing title, as for a disc sector that is only played
-                if self.cart.is_none() && !h.mono4() {
-                    self.sector_irq(h, crate::play::Sector::Heard, 0);
-                }
                 m.group += 18;
                 self.map_position(h, &m);
                 // A map of more than one sector is finished when its last sector starts
                 if !m.signalled && self.last_sector(h, &m) {
-                    self.map_finished(h, &mut m);
+                    self.map_finished(h, &mut m, true);
+                // About 8 and 6 lines from the computing title, as for a disc sector that is only played
+                } else if self.cart.is_none() && !h.mono4() {
+                    self.sector_irq(h, crate::play::Sector::Heard, 0);
                 }
                 self.ucm.map_out = Some(m);
             }
@@ -915,6 +922,8 @@ impl Kernel {
                 Out::Done
             }
             0x0E => {
+                // only the low half is the table number
+                let (fa, fb) = (r.d[3] & 0xFFFF, r.d[4] & 0xFFFF);
                 // Tables that both planes already show return at once
                 // So does id 0 on a plane that shows no table
                 let shown = |(plane, id): (u8, u32)| if id == 0 { self.ucm.fcts.iter().all(|f| f.plane != plane || f.run.0 == 0) } else { self.fct_idx(id).is_some_and(|i| self.ucm.fcts[i].run.0 != 0) };
@@ -922,8 +931,6 @@ impl Kernel {
                     return Out::Done;
                 }
                 // The first show call takes two field table numbers: after 3, 4 and 5 the next one is 8, after 3 and 4 it is 7
-                // only the low half is the table number
-                let (fa, fb) = (r.d[3] & 0xFFFF, r.d[4] & 0xFFFF);
                 if self.ucm.own_fct.0 == 0 {
                     let first = self.free_fct(0);
                     self.ucm.own_fct = (first, self.free_fct(first));

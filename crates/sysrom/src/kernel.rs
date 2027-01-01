@@ -1322,6 +1322,16 @@ impl Kernel {
         self.cur.is_some_and(|c| c != crate::sysstate::SYS_PID && self.procs[c].as_ref().is_some_and(|p| p.sysnum && p.state == State::Ready))
     }
 
+    // Lines of an interrupt routine: from the running program, or from the call it lands in.
+    pub(crate) fn interrupt_lines(&mut self, h: &mut dyn Host, lines: u64) {
+        let cycles = lines * h.cycles_per_line() as u64;
+        if self.cur.is_none() {
+            self.extend_delays_cycles(cycles);
+        } else {
+            self.steal_cycles(h, cycles);
+        }
+    }
+
     fn steal_cycles(&mut self, h: &mut dyn Host, cycles: u64) {
         let Some(c) = self.cur else { return };
         if cycles == 0 || !self.cost || self.procs[c].as_ref().is_none_or(|p| p.state != State::Ready) {
