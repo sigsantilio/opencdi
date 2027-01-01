@@ -1573,11 +1573,11 @@ mod disc_control {
     }
 
     fn read_m3u(list: &Path) -> Result<Vec<PathBuf>, String> {
-        let text = std::fs::read_to_string(list).map_err(|e| format!("cannot read {}: {}", list.display(), e))?;
+        let text = opencdi::cdrom::sheet_text(&std::fs::read(list).map_err(|e| format!("cannot read {}: {}", list.display(), e))?);
         let dir = list.parent().map(Path::to_path_buf).unwrap_or_default();
         let paths: Vec<PathBuf> = text
             .lines()
-            .map(|l| l.trim().trim_start_matches('\u{feff}'))
+            .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(|l| {
                 let p = PathBuf::from(l);
