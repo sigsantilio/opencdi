@@ -1054,9 +1054,6 @@ impl Dvc {
             let compare = self.get_fmv_word(FMV_TIMER);
             if compare > 0 && self.timer_counter >= compare {
                 self.timer_counter = 0;
-                if (self.get_fma_word(FMA_IER) & FMA_IRQ_POLL) != 0 {
-                    self.or_fma_word(FMA_ISR, FMA_IRQ_POLL);
-                }
                 if (self.get_fmv_word(FMV_IER) & FMV_IRQ_TIM) != 0 {
                     self.or_fmv_word(FMV_ISR, FMV_IRQ_TIM);
                 }
@@ -1639,8 +1636,11 @@ impl Dvc {
         self.fma_pending |= FMA_IRQ_UNF;
     }
 
-    // Decode events reach the ISR and status words on the next 1/75 s tick.
+    // The poll interrupt and the decode events reach the ISR and status words on the 1/75 s tick.
     fn fma_tick(&mut self) {
+        if self.get_fma_word(FMA_IER) & FMA_IRQ_POLL != 0 {
+            self.or_fma_word(FMA_ISR, FMA_IRQ_POLL);
+        }
         let bits = std::mem::take(&mut self.fma_pending);
         if bits != 0 && (self.audio_enabled || self.audio_armed) {
             self.or_fma_word(FMA_ISR, bits);
@@ -2431,6 +2431,22 @@ mod timing_tests {
         assert_eq!(d.get_fma_word(FMA_ISR) & 0x14, 0);
         tick(&mut d);
         assert_eq!(d.get_fma_word(FMA_ISR) & 0x14, 0x14);
+    }
+
+    #[test]
+    fn sound_poll_interrupt_comes_75_times_a_second_whatever_the_video_timer() {
+        for timer in [55, 200] {
+            let mut d = dvc();
+            d.set_fmv_word(FMV_TIMER, timer);
+            d.set_fma_word(FMA_IER, FMA_IRQ_POLL);
+            let mut polls = 0;
+            for _ in 0..1000 {
+                d.tick((d.cpu_hz / 1000) as u32);
+                polls += (d.get_fma_word(FMA_ISR) & FMA_IRQ_POLL != 0) as u32;
+                d.acknowledge_fma_isr();
+            }
+            assert!((74..=75).contains(&polls), "{polls}");
+        }
     }
 
     #[test]
