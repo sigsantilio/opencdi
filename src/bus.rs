@@ -313,6 +313,16 @@ impl CdiBus {
         Ok(())
     }
 
+    /// Takes the disc out.
+    pub fn eject_disc(&mut self) {
+        self.cdrom = None;
+        self.slave.set_disc_inserted(false, 0x02);
+        if let Some(m) = self.mono4.as_deref_mut() {
+            m.ikat.set_disc_present(false, 0x02);
+            m.ciap.drive_active = false;
+        }
+    }
+
     pub fn tick_cdic(&mut self, cycles: u32) {
         self.cdic.step_cycles(cycles, self.mcd212.video_mode.cycles_per_sector(), &mut self.cdrom);
     }
@@ -391,6 +401,7 @@ impl CdiBus {
             }
             BoardKind::Mono4 => {
                 if let Some(m) = self.mono4.as_deref_mut() {
+                    m.ikat.tick(cycles);
                     m.ciap.tick(cycles, self.mcd212.video_mode.cycles_per_sector(), &mut self.cdrom, &mut self.cdic.audio);
                     // A drive that stopped on its own sends one status report.
                     if std::mem::take(&mut m.ciap.drive_stopped) {

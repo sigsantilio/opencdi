@@ -27,6 +27,8 @@ pub enum DriveEvent {
     Toc,
 }
 
+const DISC_SPIN_UP: u32 = 4_500_000;
+
 pub struct Ikat {
     pub mode: u8,
     pub imr: u8,
@@ -35,6 +37,7 @@ pub struct Ikat {
     pub pal: bool, // video standard reported by the identification reply; set by the bus before each write
     pub disc_present: bool,
     pub disc_kind: u8, // 1 music, 2 CD-i, 4 bridge disc (Video CD, Photo CD)
+    pub disc_timer: u32, // cycles until a disc put in while the player runs is reported, 0 for none
     pub door_open: bool, // set by port D A6, cleared by A7; not saved
     pub drive_busy: bool, // drive seeking or reading; set by the bus before each write
     pub drive_event: Option<DriveEvent>,
@@ -56,6 +59,7 @@ impl Default for Ikat {
             pal: true,
             disc_present: false,
             disc_kind: 0x02,
+            disc_timer: 0,
             door_open: false,
             drive_busy: false,
             drive_event: None,
@@ -89,6 +93,21 @@ impl Ikat {
     /// Disc inserted or removed.
     pub fn set_disc_present(&mut self, present: bool, disc_kind: u8) {
         (self.disc_present, self.disc_kind) = (present, disc_kind);
+        // With drive reports enabled the driver hears of an empty drive at once and of the new disc after its spin-up.
+        if self.imr & pending_bit(3) != 0 {
+            (self.door_open, self.toc_reply) = (false, false);
+            self.respond(3, &[0xB0, 0x00, 0x00, 0x00]);
+            self.disc_timer = if present { DISC_SPIN_UP } else { 0 };
+        }
+    }
+
+    pub fn tick(&mut self, cycles: u32) {
+        if self.disc_timer > 0 {
+            self.disc_timer = self.disc_timer.saturating_sub(cycles);
+            if self.disc_timer == 0 {
+                self.drive_report();
+            }
+        }
     }
 
     /// Drive status reply: 0 without a disc, else 0x210, or 0x20E right after a TOC request; the high byte is the disc kind.
@@ -386,7 +405,7 @@ impl Ikat {
 }
 
 opencdi::impl_state!(Port { cmd, reply, len } skip {});
-opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { disc_kind, door_open, drive_busy, drive_event, loud, trace, reported });
+opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, disc_timer, pointer, toc_reply, reset_request } skip { disc_kind, door_open, drive_busy, drive_event, loud, trace, reported });
 
 #[cfg(test)]
 mod tests {
@@ -535,5 +554,24 @@ mod tests {
             k.drive_report();
             assert_eq!(k.ports[3].reply.iter().copied().collect::<Vec<u8>>(), [0xB0, 0x00, kind, 0x10]);
         }
+    }
+
+    #[test]
+    fn a_disc_change_is_reported_as_empty_and_then_as_the_new_disc() {
+        let mut k = Ikat::default();
+        k.set_disc_present(true, 0x02);
+        assert!(k.ports[3].reply.is_empty() && k.disc_timer == 0, "nothing is reported before the driver enables drive reports");
+        k.imr = pending_bit(3);
+        k.door_open = true;
+        k.set_disc_present(true, 0x01);
+        assert_eq!(k.ports[3].reply, [0xB0, 0x00, 0x00, 0x00]);
+        assert!(!k.door_open);
+        k.tick(DISC_SPIN_UP - 1);
+        assert_eq!(k.ports[3].reply, [0xB0, 0x00, 0x00, 0x00]);
+        k.tick(1);
+        assert_eq!(k.ports[3].reply, [0xB0, 0x00, 0x01, 0x10]);
+        k.set_disc_present(false, 0x02);
+        k.tick(DISC_SPIN_UP);
+        assert_eq!(k.ports[3].reply, [0xB0, 0x00, 0x00, 0x00]);
     }
 }
