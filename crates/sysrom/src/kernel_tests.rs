@@ -2907,3 +2907,25 @@ fn the_math_library_gives_the_logged_results() {
     assert_eq!((d[0], n, &text(&mut h)[..5]), (3, 8, "1250\0"));
     assert!(!call(&mut h, 0x36, [0xC000_0000, 0, 0, 0]).0, "no root of a negative number");
 }
+
+#[test]
+fn the_title_has_ended_when_it_and_the_programs_it_started_are_gone() {
+    let mut p = Vec::new();
+    moveq_l(&mut p, 0, 4);
+    os9(&mut p, 0x0A);
+    w(&mut p, 0x7200);
+    os9(&mut p, 0x06);
+    let (mut h, mut k) = boot_with(&p, &[]);
+    assert!(!k.title_ended(), "not before the application has started");
+    h.run_lines(&mut k, 100);
+    assert!(!k.title_ended(), "a sleeping title runs");
+    h.run_lines(&mut k, 1500);
+    assert!(k.title_ended());
+    k.started = false;
+    assert!(!k.title_ended(), "a start-up program of the cartridge that is gone is no title");
+    k.started = true;
+    let (mut h2, mut other) = boot_with(&[0x60, 0xFE], &[]);
+    h2.run_lines(&mut other, 100);
+    k.procs.push(other.procs[2].take());
+    assert!(!k.title_ended(), "a program the title started still runs");
+}

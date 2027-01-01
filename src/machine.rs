@@ -168,6 +168,23 @@ impl Machine {
         self.bus.cdic.audio.drain(out)
     }
 
+    // A player restarts and shows its own menu when a title ends. The built-in system software has none, so the screen would stay black until a reset by hand;
+    // starting the disc again, as after a reset, lets the user go on. NVRAM and the clock keep their contents.
+    #[cfg(feature = "sysrom")]
+    fn restart_disc(&mut self) {
+        eprintln!("The title ended at frame {}; starting the disc again", self.bus.current_frame);
+        // the front ends go on from the pointer position they know
+        let s = &self.bus.slave;
+        let pointer = (s.device_mouse_x, s.device_mouse_y, s.input_mouse_btn);
+        self.bus.reset_system();
+        let s = &mut self.bus.slave;
+        (s.device_mouse_x, s.device_mouse_y, s.input_mouse_btn) = pointer;
+        self.sysrom = Some(Box::new(Sysrom::new()));
+        // without the start-up wait of a power-on
+        (self.sys_frames, self.sys_start_field) = (0, 0);
+        self.reset();
+    }
+
     pub fn run_frame(&mut self) {
         let bus = &mut self.bus;
         let cpu = &mut self.cpu;
@@ -334,6 +351,9 @@ impl Machine {
         #[cfg(feature = "sysrom")]
         {
             self.sys_frames = frame_idx + 1;
+            if self.sysrom.as_ref().is_some_and(|k| k.title_ended()) {
+                self.restart_disc();
+            }
         }
     }
 }
@@ -491,6 +511,22 @@ pub fn highest_ipl(bus: &mut CdiBus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "sysrom")]
+    fn a_disc_restart_clears_memory_and_keeps_nvram_and_pointer() {
+        let mut m = Machine::new();
+        m.bus.nvram.persist = false;
+        m.load_sysrom(BoardKind::Mono1).unwrap();
+        m.bus.slave.update_mouse(100, 50, 0);
+        m.bus.nvram.write(0x10, 0x5A);
+        m.bus.mcd212.plane_a[0x1000] = 1;
+        (m.sys_frames, m.sys_start_field) = (900, 515);
+        m.restart_disc();
+        assert_eq!((m.bus.slave.device_mouse_x, m.bus.slave.device_mouse_y), (100, 50));
+        assert_eq!((m.bus.nvram.read(0x10), m.bus.mcd212.plane_a[0x1000]), (0x5A, 0));
+        assert_eq!((m.sys_frames, m.sys_start_field), (0, 0));
+    }
 
     // Long instructions run far past the end of a line; the timer must still count exactly the cycles of the fields shown.
     #[test]

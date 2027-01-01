@@ -17,6 +17,8 @@ pub trait SystemSoftware {
     fn on_trap(&mut self, host: &mut dyn Host, trap: u8);
     // The application starts after this many CPU cycles since power on.
     fn set_start_after(&mut self, cycles: u64);
+    // True once the disc's application and every program it started have exited.
+    fn title_ended(&self) -> bool;
     // Optional state dump for the harness.
     fn debug_dump(&self) -> Option<String>;
     // The software's own state as one versioned blob.
@@ -47,6 +49,7 @@ impl SystemSoftware for Sysrom {
     }
     fn on_trap(&mut self, host: &mut dyn Host, trap: u8) { self.kernel.on_trap(host, trap) }
     fn set_start_after(&mut self, cycles: u64) { self.kernel.start_after_cycles = cycles }
+    fn title_ended(&self) -> bool { self.kernel.title_ended() }
     fn debug_dump(&self) -> Option<String> { self.kernel.debug.then(|| self.kernel.dump_procs()) }
     fn save_state(&self) -> Vec<u8> { self.kernel.save_state() }
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> { self.kernel.load_state(data) }

@@ -80,6 +80,13 @@ impl Kernel {
         *LINES.get_or_init(|| std::env::var("CDI_SYSROM_START_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
     }
 
+    // True once the disc's application has exited and no program it started still runs; false when none could be started, as a restart would fail the same way.
+    pub fn title_ended(&self) -> bool {
+        let dead = |p: &Option<Proc>| p.as_ref().is_none_or(|p| matches!(p.state, State::Dead(_)));
+        // the cartridge's start-up programs come and go in the same place before the application starts
+        self.started && self.procs.get(BOOT_PID as usize).is_some_and(|p| p.is_some() && dead(p)) && self.procs.iter().enumerate().all(|(i, p)| i == crate::sysstate::SYS_PID || dead(p))
+    }
+
     // Starts the disc application once a CD-i disc is present.
     pub fn try_start(&mut self, h: &mut dyn Host) {
         // the first scanline comes before the CPU has run the boot trap, which finds the cartridge and lays out memory
