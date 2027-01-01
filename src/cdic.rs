@@ -857,7 +857,7 @@ impl Cdic {
             }
 
             // Detect if dealing with byteswapped loose-bin / CHD image
-            if sector_buf[0] == 0xFF && sector_buf[1] == 0x00 {
+            if sector_buf[..12] == [0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF] {
                 info!("CDIC: Byteswapping detected on LBA={}", self.curr_lba);
                 self.cd_byteswap = true;
             }
@@ -1416,6 +1416,30 @@ mod tests {
         let toc = Cdic::build_toc_packets(&cd);
         assert_eq!(toc[0], [0x01, 0xA0, 0x01, 0x00, 0x00]); // Track 1 audio, A0 PSEC = 0x00 (CD-i Ready)
         assert_eq!(toc[3], [0x01, 0x01, 0x15, 0x24, 0x00]); // Track 1 INDEX 01 = 69150 + 150 = 69300 = 15:24:00
+    }
+
+    fn music_disc(name: &str, sector: &[u8; 2352]) -> Option<CdRom> {
+        let dir = std::env::temp_dir().join(format!("opencdi-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m.bin"), sector.repeat(40)).unwrap();
+        std::fs::write(dir.join("m.cue"), "FILE \"m.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n").unwrap();
+        let cd = CdRom::open(dir.join("m.cue")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(cd)
+    }
+
+    #[test]
+    fn music_that_starts_like_a_swapped_sync_pattern_is_not_swapped() {
+        let mut sector = [0x11; 2352];
+        sector[..2].copy_from_slice(&[0xFF, 0x00]);
+        let mut cd = music_disc("cdic-swap", &sector);
+        let mut c = Cdic::new();
+        c.write_reg(0x00, 0x2A);
+        c.write_reg(0x02, 0x0002);
+        c.write_reg(0x04, 0x0000);
+        c.write_reg(0x3FE, 0xC000);
+        c.step_cycles(CD_SECTOR, CD_SECTOR, &mut cd);
+        assert!(!c.cd_byteswap);
     }
 
     #[test]
