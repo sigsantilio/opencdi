@@ -1575,9 +1575,6 @@ impl Dvc {
         if self.demux.program_ends > 0 {
             trace!(">>> [DVC FMV] PROGRAM END (0xB9) IN VIDEO STREAM (fma_dma_seen={})", self.fma_dma_seen);
             self.or_fmv_word(FMV_ISR, FMV_IRQ_EII | FMV_IRQ_ESI);
-            if !self.fma_dma_seen && (self.audio_enabled || self.audio_armed) {
-                self.or_fma_word(FMA_ISR, FMA_IRQ_EOI);
-            }
             self.demux.program_ends = 0;
         }
 
@@ -2045,9 +2042,6 @@ impl Dvc {
                         irqs |= FMV_IRQ_NDAT;
                     }
                     self.or_fmv_word(FMV_ISR, irqs);
-                    if !self.fma_dma_seen && (self.audio_enabled || self.audio_armed) {
-                        self.or_fma_word(FMA_ISR, FMA_IRQ_EOI);
-                    }
                     self.set_fmv_word(0x0C, 0x0000);
                     self.set_fmv_word(0x5C, 0x0000); // Return display status to idle
                     self.video_playing = false;
@@ -2598,7 +2592,7 @@ mod timing_tests {
     }
 
     #[test]
-    fn video_end_does_not_latch_fma_eoi_when_audio_is_stopped() {
+    fn video_end_is_never_a_sound_end() {
         // Video-only ISO program end (0xB9) while FMA is stopped/unarmed must notify FMV only.
         let mut d = Dvc::new();
         assert!(!d.audio_enabled && !d.audio_armed);
@@ -2628,11 +2622,14 @@ mod timing_tests {
         d.set_fma_word(FMA_IER, FMA_IRQ_EOI);
         assert!(!d.irq_pending());
 
-        // When FMA is armed/playing interleaved audio (!fma_dma_seen), program end still signals EOI.
-        let mut d_av = dvc();
-        d_av.demux.program_ends = 1;
-        d_av.process_stream();
-        assert_ne!(d_av.get_fma_word(FMA_ISR) & FMA_IRQ_EOI, 0);
+        // The sound chip only sees its own stream: a video end between a sound restart and its first data is no sound end.
+        let mut d = dvc();
+        d.demux.program_ends = 1;
+        d.process_stream();
+        assert_eq!(d.get_fma_word(FMA_ISR) & FMA_IRQ_EOI, 0);
+        d.fma_demux.program_ends = 1;
+        d.process_stream();
+        assert_ne!(d.get_fma_word(FMA_ISR) & FMA_IRQ_EOI, 0);
     }
 
     fn video_packet(pts: Option<u64>, payload: &[u8]) -> Vec<u8> {
