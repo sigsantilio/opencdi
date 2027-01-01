@@ -2165,7 +2165,7 @@ fn a_programs_own_pool_serves_a_request_in_fewer_lines() {
     assert_eq!((ask.a[2], k.cost_lines(0x28, 0, &ask)), (a + 0x100, 8));
     ask.d[0] = 0x800;
     assert!(matches!(k.call(&mut h, ci, 0x28, &mut ask), Out::Done));
-    assert_eq!(k.cost_lines(0x28, 0, &ask), 13, "too large for what is left of the pool");
+    assert_eq!(k.cost_lines(0x28, 0, &ask), 14, "too large for what is left of the pool");
 }
 
 #[test]
@@ -2586,6 +2586,35 @@ fn a_cartridge_interrupt_lengthens_a_short_call_unless_a_signal_waits() {
     assert_eq!(hit(&mut k, 7, true, 0), 0);
     assert_eq!(hit(&mut k, 7, true, 1), line * 48 / 10, "a masked signal waits on");
     assert_eq!(hit(&mut k, 400, false, 0), 0);
+}
+
+#[test]
+fn a_display_signal_asked_for_just_before_the_interrupt_waits_for_the_next() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let (ci, line) = (k.cur.unwrap() as u16, h.cycles_per_line() as u64);
+    k.cost = true;
+    for (before, sent) in [(12, true), (4, false)] {
+        (k.ucm.ssig, k.ucm.ssig_at, k.video_at) = (Some((ci, 0x200, 0)), h.cycles(), h.cycles() + before * line);
+        k.ucm.sig_due.clear();
+        k.ucm_irq(&mut h, 0);
+        assert_eq!((k.ucm.sig_due.len() == 1, k.ucm.ssig.is_none()), (sent, sent), "{before} lines before");
+    }
+}
+
+#[test]
+fn the_second_of_two_cartridge_interrupts_takes_less_from_a_computing_program() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let ci = k.cur.unwrap();
+    let line = h.cycles_per_line() as u64;
+    for (stolen, tenths) in [(Some(ci), 24), (None, 34)] {
+        k.procs[ci].as_mut().unwrap().state = State::Ready;
+        (k.cost, k.busy, k.stolen) = (true, Some(ci), stolen);
+        k.guest_irq_in_call(&h, None);
+        let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!() };
+        assert_eq!(t - h.cycles(), line * tenths / 10);
+    }
 }
 
 #[test]

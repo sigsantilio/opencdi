@@ -37,10 +37,10 @@ const SYS_HOOK_LINES: u64 = 2;
 const IDLE_HOOK_LINES: u64 = 6;
 const VIDEO_ISR_LINES: u64 = 13;
 const VIDEO_AGAIN_LINES: u64 = 6;
-// The display interrupt takes 8 lines from a program when no process waits for it; with a cartridge 3.9, on the 490 4.6
+// The display interrupt takes 8 lines from a program when no process waits for it; with a cartridge 4.3
 const VIDEO_IDLE_LINES: u64 = 8;
-const VIDEO_IDLE_TENTHS_CART: u64 = 39;
-const VIDEO_IDLE_TENTHS_CART_490: u64 = 46;
+const VIDEO_IDLE_TENTHS_CART: u64 = 43;
+const VIDEO_IDLE_TENTHS_CART_490: u64 = 43;
 // The wait returns 8 to 9 lines after the video driver's F$Event
 const VIDEO_WAKE_LINES: u64 = 10;
 // The video driver's F$Event comes this long after its interrupt.
@@ -70,6 +70,8 @@ const ALARM_COMPUTE_LINES_CART: u64 = 21;
 // The handler's first call comes 9 lines after a signal sent at the display interrupt; other signals fit the same time after the routine on the 490, 6 more on the 220
 // 9.5 lines for the two interrupts, one of the sound and one of the picture decoder; a routine itself takes about 2.2
 const GUEST_IRQ_TENTHS: u64 = 26;
+// the second of two close interrupts takes less from a computing program
+const GUEST_IRQ_AGAIN_TENTHS: u64 = 24;
 const GUEST_IRQ_CALL_TENTHS: u64 = 48;
 // the costs of longer calls include these interrupts
 const GUEST_IRQ_SHORT_LINES: u64 = 320;
@@ -733,7 +735,7 @@ impl Kernel {
                     0x00 => 23 + (filled * 75) / 1000,
                     // Function 1 takes 8 lines, function 5 24
                     // 3 to 6 lines less than the rule without one
-                    0x02 if cart => 4,
+                    0x02 if cart => 5,
                     0x01 | 0x02 => 8,
                     0x05 => 23,
                     // 28 lines for 2 rows, 188 for 308, 282 for 460, 308 for 522, 335 for 560
@@ -753,15 +755,21 @@ impl Kernel {
                     // 2 lines less with a cartridge
                     0x07 if cart => 8,
                     0x07 | 0x09 => 10,
-                    0x13 => 9,
+                    0x13 => if cart { 7 } else { 9 },
                     // DC_WrFI 11 lines, DC_WrLI 13, sub 0x11 9
                     // 9 lines from call to call for 0x04
                     0x04 => if cart { 7 } else { 10 },
                     0x0A => if cart { 10 } else { 13 },
                     0x11 => if cart { 6 } else { 8 },
                     // 14 lines for one word, 34 for 144, 37 for 160, 44 to 48 for 240
+                    0x1C if cart => 13 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x1000) / 8,
                     0x1C => 13 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x1000) / 7,
                     // 10 lines for one word, 12 for 8, 315 for 560 lines of 8 columns
+                    0x08 if cart => {
+                        let (rows, cols) = ((r.d[6] & 0xFFFF).min(0x800), (r.d[7] & 0xFFFF).clamp(1, 8));
+                        let words = rows * cols;
+                        9 + (words / 50).min(3) + words / 15 + if cols < 8 && words >= 100 { 2 + rows / 30 } else { 0 }
+                    }
                     0x08 => 9 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x4000) * 10 / 146,
                     // 12 lines and 0.06 per table entry; 160 for 308 rows of 8, 233 for 460, 243 for 480, 280 for 562, 213 for 476 rows of 7
                     0x10 => 11 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x4000) * if cart { 58 } else { 60 } / 1000,
@@ -779,6 +787,7 @@ impl Kernel {
                 // SM_Out 26 lines
                 // 19 while another map plays
                 0x3B if call == 0x8E && r.d[2] & 0xFFFF == 1 && self.ucm.map_pending.is_some() => 18,
+                0x3B if call == 0x8E && r.d[2] & 0xFFFF == 1 && cart && r.d[4] == 0 => 16,
                 0x3B if call == 0x8E && r.d[2] & 0xFFFF == 1 => 25,
                 // 5.5 lines from call to call
                 0x05 => if cart { 5 } else { 6 },
@@ -799,7 +808,7 @@ impl Kernel {
                 0x51 => if cart { 5 } else { 7 },
                 // 9.7 lines from call to call
                 // 7 lines with a cartridge
-                0x52 if call == 0x8E => if cart { 6 } else { 9 },
+                0x52 if call == 0x8E => match (cart, r.d[2] & 0xFFFF == 3) { (true, false) => 6, (false, true) => 11, _ => 9 },
                 // 8.5 lines per 0x3D and 14.5 per 0x2D with a cartridge
                 0x3D if cart && call == 0x8E => 7,
                 // 12 to 14 lines
@@ -819,7 +828,7 @@ impl Kernel {
             0x56 => match (r.sup, func) { (false, _) => 28, (true, 0) => 10, _ => 17 },
             0x27 if cart => 2,
             0x57 | 0x08 | 0x27 | 0x15 | 0x82 => 3,
-            0x09 => 4,
+            0x09 => if cart { 2 } else { 4 },
             // 5 to 6 lines
             0x29 if r.ccr & 1 != 0 => 4,
             // 6 to 7 lines and 9 to 10
@@ -830,7 +839,7 @@ impl Kernel {
             0x28 | 0x5C if self.pooled => if cart { 6 } else { 8 },
             0x29 if self.pooled => if cart { 7 } else { 9 },
             // These take fewer lines with a cartridge
-            0x28 => if cart { 11 } else { 13 },
+            0x28 => if cart { 11 } else { 14 },
             0x29 => if cart { 14 } else { 18 },
             // 14 to 15 lines, 11 with one
             0x5C => if cart { 10 } else { 13 },
@@ -854,7 +863,7 @@ impl Kernel {
             0x87 => if cart { 163 } else { 191 },
             0x8A => 6,
             // 57 to 86 lines, and 15 for an unlink that leaves the module or 41 for one that removes it
-            0x00 => if cart { 40 } else { 49 },
+            0x00 => if cart { 42 } else { 51 },
             // 8 to 9 lines
             0x02 => if cart { 7 } else { 14 },
             // 97 lines with a cartridge and 107 without, 25 for a detach
@@ -867,7 +876,7 @@ impl Kernel {
             0x18 => 1 + (r.d[1] & 0xFFFF).min(0x800) * 20 / 1000,
             // 3 to 4 lines
             0x32 => 3,
-            0x1D => 77,
+            0x1D => 75,
             0x19 => 7,
             0x01 => 0,
             0x03 => 584,
@@ -1286,7 +1295,8 @@ impl Kernel {
         // a call whose time ran out while the routine ran
         let ended = |p: &Proc| prev.is_none() && !p.sysnum && p.state == State::Ready && (p.mask != 0 || p.pending.is_empty());
         if let Some(i) = self.procs.iter().position(|p| p.as_ref().is_some_and(ended)).filter(|&i| self.cost && self.busy.is_none_or(|b| b == i)) {
-            self.procs[i].as_mut().unwrap().state = State::Delay(now + GUEST_IRQ_ENDED_TENTHS * line / 10);
+            let tenths = if self.stolen == Some(i) { GUEST_IRQ_AGAIN_TENTHS } else { GUEST_IRQ_ENDED_TENTHS };
+            self.procs[i].as_mut().unwrap().state = State::Delay(now + tenths * line / 10);
             self.busy = Some(i);
             return;
         }
@@ -1550,8 +1560,9 @@ impl Kernel {
     fn video_isr_time(&mut self, h: &mut dyn Host) {
         self.signal_in_display_wait(h);
         let hook = self.has_hook(h);
+        let asked = self.signal_asked(h.cycles(), h.cycles_per_line() as u64);
         let busy_hook = hook && self.hook_wakes();
-        let idle = !busy_hook && self.ucm.ssig.is_none() && !self.event_waited("line_event", 1);
+        let idle = !busy_hook && asked.is_none() && !self.event_waited("line_event", 1);
         let isr = match (idle, self.cart.is_some()) {
             (false, _) => VIDEO_ISR_LINES,
             (true, false) => VIDEO_IDLE_LINES,
@@ -1598,10 +1609,10 @@ impl Kernel {
                 }
             }
             // The call that the interrupt hit does not return before the title's display signal is out
-            if self.cost && (hook || self.ucm.ssig.is_some_and(|s| s.2 == 0)) {
+            if self.cost && (hook || asked.is_some_and(|s| s.2 == 0)) {
                 let line = h.cycles_per_line() as u64;
                 let out = h.cycles() + (VIDEO_ISR_LINES + 1) * line;
-                let armed = self.ucm.ssig.is_some_and(|s| s.2 == 0);
+                let armed = asked.is_some_and(|s| s.2 == 0);
                 // The handler's first call comes 11 to 13 lines after the call's usual end
                 let more = if hook || self.cart.is_some() && !armed { 0 } else if self.cart.is_some() { 4 * line } else { VIDEO_SIGNAL_CALL_LINES * line };
                 for p in self.procs.iter_mut().flatten() {
@@ -1614,7 +1625,7 @@ impl Kernel {
         };
         let user = self.procs[c].as_ref().is_some_and(|p| !p.sysnum && p.state == State::Ready) && h.sr() & 0x2000 == 0;
         // A title whose display signal is armed computes no line between the interrupt and the handler
-        let early = if !hook && self.cart.is_none() && !h.mono4() && self.ucm.ssig.is_some_and(|s| s.2 == 0) { crate::ucm::SIG_LATENCY_LINES - VIDEO_ISR_LINES } else { 0 };
+        let early = if !hook && self.cart.is_none() && !h.mono4() && asked.is_some_and(|s| s.2 == 0) { crate::ucm::SIG_LATENCY_LINES - VIDEO_ISR_LINES } else { 0 };
         let signalled = early * h.cycles_per_line() as u64;
         if user {
             let live = save_regs(h);
@@ -1673,7 +1684,7 @@ impl Kernel {
         let id = e.id;
         let mut woke = false;
         // A signal already on its way to the process runs its handler first, the wait returns after it
-        let armed = self.ucm.ssig.filter(|s| name == "line_event" && s.2 == 0).map(|s| (h.cycles() + (crate::ucm::SIG_LATENCY_LINES - VIDEO_WAKE_LINES) * h.cycles_per_line() as u64, s.0));
+        let armed = self.signal_asked(self.video_at, h.cycles_per_line() as u64).filter(|s| name == "line_event" && s.2 == 0).map(|s| (h.cycles() + (crate::ucm::SIG_LATENCY_LINES - VIDEO_WAKE_LINES) * h.cycles_per_line() as u64, s.0));
         let on_way: Vec<(u64, u16)> = self.ucm.sig_due.iter().map(|d| (d.0, d.1)).chain(armed).filter(|_| self.cost).collect();
         let late = self.late_wait.take_if(|_| name == "line_event");
         for p in self.procs.iter_mut().flatten().filter(|p| Some(p.pid) != late) {

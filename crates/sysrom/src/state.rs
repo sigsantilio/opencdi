@@ -13,7 +13,7 @@ use crate::ucm::{Fct, Gc, Lct, MapOut, SoundMap, Ucm};
 use crate::volume::{DirEntry, Volume};
 use std::collections::{HashMap, VecDeque};
 
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 const MAGIC: &[u8; 4] = b"SYSK";
 
 pub struct Reader<'a> {
@@ -182,7 +182,7 @@ st_struct!(Lct { id, plane, addr, rows, high });
 st_struct!(SoundMap { desc });
 st_struct!(MapOut { idx, group, due, left, asy, pid, signalled });
 st_struct!(Gc { hit, pos, position, color, on, pattern });
-st_struct!(Ucm { gc, fcts, lcts, own_fct, ssig, sig_due, pt_sig, pt_last, pt_490, pt_org, maps, map_out, map_pending, drawmaps, intl });
+st_struct!(Ucm { gc, fcts, lcts, own_fct, ssig, ssig_at, sig_due, pt_sig, pt_last, pt_490, pt_org, maps, map_out, map_pending, drawmaps, intl });
 st_struct!(Play { pid, pcb, path, lbn, start, next_due, filled, counted, kind });
 st_struct!(Cdda { block, lba, left, next_due });
 st_struct!(TrapBind { entry, a6, block, answered });

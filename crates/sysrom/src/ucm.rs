@@ -15,6 +15,7 @@ pub const LINK_SLOT: u32 = 7;
 const RUN_EXTRA: u32 = 11;
 // The title's first call comes 17 lines after the display interrupt, about 14 lines more than an immediate signal
 pub(crate) const SIG_LATENCY_LINES: u64 = 14;
+const SIG_ASK_LINES: u64 = 6;
 const TICK_SIGNAL_LINES: u64 = 3;
 pub const TITLE_COLUMNS: u32 = 8;
 
@@ -131,6 +132,8 @@ pub struct Ucm {
     // the two field table numbers of the driver's own programs, (0, 0) before the first show call
     pub own_fct: (u16, u16),
     pub ssig: Option<(u16, u16, u32)>,
+    // when it was asked for
+    pub ssig_at: u64,
     pub sig_due: Vec<(u64, u16, u16)>,
     pub pt_sig: Option<(u16, u16)>,
     pub pt_last: (i32, i32, u8),
@@ -476,8 +479,13 @@ impl Kernel {
         }
     }
 
+    // The display signal that an interrupt coming at this time finds asked for: one asked for just before it waits for the next
+    pub(crate) fn signal_asked(&self, at: u64, line: u64) -> Option<(u16, u16, u32)> {
+        self.ucm.ssig.filter(|_| !self.cost || self.ucm.ssig_at == 0 || self.ucm.ssig_at + SIG_ASK_LINES * line <= at)
+    }
+
     pub fn ucm_irq(&mut self, h: &mut dyn Host, elapsed_lines: u64) {
-        if let Some((pid, sig, ignore)) = self.ucm.ssig {
+        if let Some((pid, sig, ignore)) = self.signal_asked(self.video_at, h.cycles_per_line() as u64) {
             if ignore > 0 {
                 self.ucm.ssig = Some((pid, sig, ignore - 1));
             } else {
@@ -948,6 +956,7 @@ impl Kernel {
                     return Out::Err(E_NOTRDY);
                 }
                 self.ucm.ssig = Some((ci as u16, r.d[3] as u16, r.d[4] & 0xFFFF));
+                self.ucm.ssig_at = h.cycles();
                 Out::Done
             }
             0x12 => {
