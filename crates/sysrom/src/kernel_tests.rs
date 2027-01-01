@@ -1665,8 +1665,10 @@ fn cursor_calls_of_the_modules_alarm_lengthen_the_call_it_lands_in() {
     k.alarm_runs = true;
     h.write_u32(pc - 4, 0x4E40_0001);
     k.procs[c].as_mut().unwrap().state = State::Delay(10_000 * line);
-    k.extend_calls_but_loads(&mut h, 4);
+    k.extend_call_or_load(&mut h, 4, 0);
     assert_eq!(k.procs[c].as_ref().unwrap().state, State::Delay(10_000 * line), "a load keeps its time");
+    k.extend_call_or_load(&mut h, 4, LOAD_IRQ_LINES);
+    assert_eq!(k.procs[c].as_ref().unwrap().state, State::Delay(10_003 * line), "the interrupt itself lengthens it");
 }
 
 #[test]

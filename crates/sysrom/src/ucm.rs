@@ -615,7 +615,7 @@ impl Kernel {
         // 28 to 32 lines when its routine reads the pointer and sets the cursor's place and colour, 22 when it only reads the pointer, 16 to 21 without a driver call
         if self.alarm_runs && self.cart.is_none() {
             let lines = match (code, sub) { (0x52, 3 | 4) => 4, (0x59, 0) => 2, _ => 0 };
-            self.extend_calls_but_loads(h, lines);
+            self.extend_call_or_load(h, lines, 0);
         }
         match code {
             0x56 if set => self.ss_dc(h, ci, sub, r),

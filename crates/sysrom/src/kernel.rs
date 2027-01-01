@@ -54,6 +54,7 @@ const SECTOR_HEARD_BLANK_TENTHS: u64 = 55;
 const SECTOR_COPIED_TENTHS: u64 = 160;
 // The display interrupt takes 5 to 7 lines from the call it lands in
 const VIDEO_CALL_LINES: u64 = 5;
+pub(crate) const LOAD_IRQ_LINES: u64 = 3;
 // With the title's display signal armed the handler's first call comes 14 to 15 lines after the poll's usual end, these lines on top of the ones above
 const VIDEO_SIGNAL_CALL_LINES: u64 = 7;
 // 17 to 18 lines more, 5 where no other process waits
@@ -1354,15 +1355,20 @@ impl Kernel {
         self.extend_delays_cycles(lines * h.cycles_per_line() as u64);
     }
 
-    // An F$Load of 13 fields takes 3,860 to 3,866 lines with eight or nine runs of the alarm in it
-    pub(crate) fn extend_calls_but_loads(&mut self, h: &mut dyn Host, lines: u64) {
+    // True while the process is in an F$Load.
+    fn in_load(h: &mut dyn Host, p: &Proc) -> bool {
+        h.read_u16(p.regs.pc.wrapping_sub(4)) == 0x4E40 && h.read_u16(p.regs.pc.wrapping_sub(2)) == 1
+    }
+
+    // A display interrupt or a run of the module's alarm lengthens an F$Load by 3 lines, with a cartridge not at all; load_lines holds the rest
+    pub(crate) fn extend_call_or_load(&mut self, h: &mut dyn Host, lines: u64, load: u64) {
         if !self.cost {
             return;
         }
         for p in self.procs.iter_mut().flatten() {
-            let load = h.read_u16(p.regs.pc.wrapping_sub(4)) == 0x4E40 && h.read_u16(p.regs.pc.wrapping_sub(2)) == 1;
+            let n = if Self::in_load(h, p) { load } else { lines };
             if let State::Delay(t) = &mut p.state {
-                *t += if load { 0 } else { lines * h.cycles_per_line() as u64 };
+                *t += n * h.cycles_per_line() as u64;
             }
         }
     }
@@ -1546,7 +1552,7 @@ impl Kernel {
                 (now + if called { ALARM_CALL_LINES * 10 } else if computing { ALARM_COMPUTING_TENTHS } else if sig == 1 { ALARM_WAKE_LINES * 10 } else { ALARM_LINES * 10 } * line / 10, pid, sig)
             }));
             if self.cur.is_none() {
-                return self.extend_calls_but_loads(h, ALARM_CALL_LINES);
+                return self.extend_call_or_load(h, ALARM_CALL_LINES, 0);
             }
             return self.steal_cycles(h, ALARM_COMPUTING_TENTHS * line / 10);
         }
@@ -1609,7 +1615,7 @@ impl Kernel {
             let shared = if self.cart.is_some() && h.cycles() < self.alarm_until { 4 } else { 0 };
             // 8 lines more once the title has a system process
             let own = if hook && self.cart.is_none() && self.procs.iter().enumerate().any(|(i, p)| i != crate::sysstate::SYS_PID && p.as_ref().is_some_and(|p| p.sysnum)) { 8 } else { 0 };
-            self.extend_call(h, VIDEO_CALL_LINES + own - shared + if !hook && self.event_waited("line_event", 1) { wake } else { 0 });
+            self.extend_call_or_load(h, VIDEO_CALL_LINES + own - shared + if !hook && self.event_waited("line_event", 1) { wake } else { 0 }, LOAD_IRQ_LINES);
             // the woken process is ready before the call that held it back returns
             if self.cost && !hook && self.event_waited("line_event", 1) {
                 let out = self.video_due.unwrap_or(0);

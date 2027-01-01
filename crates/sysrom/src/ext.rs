@@ -142,6 +142,7 @@ impl Kernel {
         n.a[7] = e.block.0 + ALARM_STACK - 4;
         h.write_u32(n.a[7], self.stubs.0);
         self.alarm_runs = true;
+        self.extend_call_or_load(h, 0, crate::kernel::LOAD_IRQ_LINES);
         self.start_system(h, n);
         true
     }
