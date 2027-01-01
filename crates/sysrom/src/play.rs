@@ -13,8 +13,6 @@ const PLAY_COMMAND_LINES: u64 = 10;
 const CDDA_COMMAND_LINES: u64 = 29;
 // The title's first handler runs within 100 lines after a multiple of the sector time since power-on, so the drive's sector clock runs on between plays; the first sector is the first multiple 1,255 lines or more after SS_Play
 pub const PLAY_START_LINES_490: u64 = 1255;
-// The title's handler ends 12 to 18 lines later after the sector clock's edge than with the signal sent at the edge
-const SECTOR_SIGNAL_LINES_490: u64 = 13;
 
 // The due time of a play that the title paused.
 const PAUSED: u64 = u64::MAX;
@@ -74,7 +72,8 @@ pub struct Cdda {
     pub next_due: u64,
 }
 
-const PLAY_SIG_LATENCY_LINES: u64 = 15;
+// On the 490 the interrupt comes at the sector clock's edge, the handler of a waiting title about 38 lines later
+const PLAY_SIG_LATENCY_LINES: u64 = 28;
 // Sent 6 to 10 lines sooner after the sector's edge than those of copied sectors
 const SECTOR_COPY_LINES: u64 = 8;
 
@@ -145,7 +144,7 @@ impl Kernel {
     fn first_sector(h: &dyn Host) -> u64 {
         let line = h.cycles_per_line() as u64;
         if h.mono4() {
-            (h.cycles() + PLAY_START_LINES_490 * line).next_multiple_of(h.cycles_per_sector() as u64) + SECTOR_SIGNAL_LINES_490 * line
+            (h.cycles() + PLAY_START_LINES_490 * line).next_multiple_of(h.cycles_per_sector() as u64)
         } else {
             h.cycles() + PLAY_START_LINES * line
         }
@@ -305,11 +304,13 @@ impl Kernel {
                 // The send comes 25 lines after the sector's edge and the title's handler starts 14 to 17 later, whether it waits or computes; the copy of the sector delays a computing title here as well
                 let busy = self.procs[pid as usize].as_ref().is_some_and(|p| matches!(p.state, State::Ready | State::Delay(_)));
                 let latency = match (h.mono4(), kind == Sector::Copied, busy) {
-                    (mono4, ..) if bare => if mono4 { 0 } else { 18 },
+                    (mono4, ..) if bare => if mono4 { 13 } else { 18 },
                     (false, true, true) => 7,
                     (false, true, false) => 29,
                     (false, false, true) => 30,
                     (false, false, false) => 28,
+                    // The signal is there before the call hit ends
+                    (true, true, true) => 7,
                     (true, copied, _) => PLAY_SIG_LATENCY_LINES - if copied { 0 } else { SECTOR_COPY_LINES },
                 };
                 let due = now + (latency + more) * h.cycles_per_line() as u64;
@@ -489,8 +490,8 @@ mod tests {
         h.bus.cycles = 1_000_000;
         assert_eq!(Kernel::first_sector(&h), 1_000_000 + PLAY_START_LINES * 960);
         h.bus.mono4 = true;
-        // 1,000,000 + 1,255 lines is 2,204,800; the next multiple of 200,000 is 2,400,000, its signal comes 13 lines later
-        assert_eq!(Kernel::first_sector(&h), 2_400_000 + 13 * 960);
+        // 1,000,000 + 1,255 lines is 2,204,800; the next multiple of 200,000 is 2,400,000
+        assert_eq!(Kernel::first_sector(&h), 2_400_000);
     }
 
     #[test]
