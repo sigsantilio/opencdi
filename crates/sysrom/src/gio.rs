@@ -368,7 +368,7 @@ impl Kernel {
             let u = self.cio_result(h, ci, u);
             self.procs[ci].as_mut().unwrap().regs = u;
             // The close that stops the cartridge's driver takes 120 to 135 lines, 61 of them the cartridge's own; the time of an exit holds its closes already (EXIT_CART_LINES)
-            if self.cost && u.d[2] != crate::kernel::EXIT_MARK {
+            if self.cost && Kernel::exit_closed(u.d[2]) == 0 {
                 return self.finish_late(h, ci, CLOSE_TERM_LINES);
             }
             load_regs(h, &u);

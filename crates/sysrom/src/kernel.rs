@@ -116,8 +116,8 @@ const EXIT_BLOCK_TENTHS: u64 = 90;
 const EXIT_BYTES_A_TENTH: u64 = 1080;
 // A program's list of returned memory, 0x30 bytes
 const EXIT_LIST_TENTHS: u64 = 140;
-// The two cartridge paths, without the cartridge's own code
-const EXIT_CART_LINES: u32 = 134;
+// One cartridge path on the 220 and on the 490, without the cartridge's own code
+const EXIT_CART_LINES: [u32; 2] = [50, 42];
 // Marks an F$Exit that is issued again after a cartridge path was closed.
 pub(crate) const EXIT_MARK: u32 = 0x4558_4954;
 // A refused SetStat 0x100 or 0x11E on a cartridge path takes 6 lines, the cartridge's own code 1 of them
@@ -1843,6 +1843,11 @@ impl Kernel {
         tenths / 10
     }
 
+    // Cartridge paths an F$Exit has closed already, 0 for one that is not issued again.
+    pub(crate) fn exit_closed(d2: u32) -> u32 {
+        d2.checked_sub(EXIT_MARK).filter(|n| *n <= 32).unwrap_or(0)
+    }
+
     pub fn exit_proc(&mut self, h: &mut dyn Host, i: usize, status: u16) {
         let Some(p) = self.procs[i].as_mut() else { return };
         let parent = p.parent as usize;
@@ -1850,7 +1855,7 @@ impl Kernel {
         let rest = self.srq_blocks.iter().filter(|b| b.0 == i).map(|b| if b.2 == 0x30 { EXIT_LIST_TENTHS } else { EXIT_BLOCK_TENTHS + b.2 as u64 / EXIT_BYTES_A_TENTH }).sum::<u64>() / 10 + self.exit_path_lines(h.mono4(), &paths);
         let guests = std::mem::take(&mut self.extra_lines) as u64;
         // The closes and the memory take 0.7 of the time
-        let lines = EXIT_LINES + if self.cart.is_some() && guests == 0 { rest * 7 / 10 } else { rest } + guests;
+        let lines = EXIT_LINES + if self.cart.is_some() { rest * 7 / 10 } else { rest } + guests;
         let Some(p) = self.procs[i].as_mut() else { return };
         p.state = State::Dead(status);
         p.pending.clear();
@@ -1962,10 +1967,10 @@ impl Kernel {
                     self.procs[ci].as_mut().unwrap().paths[k] = None;
                     let mut again = *r;
                     again.pc = r.pc.wrapping_sub(4);
-                    again.d[2] = EXIT_MARK;
+                    again.d[2] = EXIT_MARK + Self::exit_closed(r.d[2]) + 1;
                     return self.gio_enter(h, ci, gp, crate::gio::FM_CLOSE, again);
                 }
-                self.extra_lines = if r.d[2] == EXIT_MARK { EXIT_CART_LINES } else { 0 };
+                self.extra_lines = Self::exit_closed(r.d[2]) * EXIT_CART_LINES[h.mono4() as usize];
                 self.exit_proc(h, ci, r.d[1] as u16);
                 Out::Switched
             }
