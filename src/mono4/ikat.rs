@@ -34,7 +34,7 @@ pub struct Ikat {
     pub keyboard_enabled: bool, // port C 80: key events on port C (not modelled yet)
     pub pal: bool, // video standard reported by the identification reply; set by the bus before each write
     pub disc_present: bool,
-    pub door_open: bool, // set by port D A6, cleared by A7; not saved
+    pub door_open: bool, // set by port D A6, cleared by A7
     pub drive_busy: bool, // drive seeking or reading; set by the bus before each write
     pub drive_event: Option<DriveEvent>,
     pub reset_request: bool,
@@ -383,7 +383,7 @@ impl Ikat {
 }
 
 opencdi::impl_state!(Port { cmd, reply, len } skip {});
-opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, reported, toc_reply, reset_request } skip { door_open, drive_busy, drive_event, loud, trace });
+opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, reported, door_open, toc_reply, reset_request } skip { drive_busy, drive_event, loud, trace });
 
 #[cfg(test)]
 mod tests {
@@ -508,6 +508,19 @@ mod tests {
         k.update_pointer(385, 280, 0);
         let r: Vec<u8> = (0..4).map(|_| k.read(0x0B, 0)).collect();
         assert_eq!(r, [0x40, 0x01, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn a_loaded_state_has_its_own_door() {
+        use opencdi::savestate::{Reader, State};
+        for open in [false, true] {
+            let mut k = Ikat { door_open: open, ..Ikat::default() };
+            let mut saved = Vec::new();
+            k.save(&mut saved);
+            k.door_open = !open;
+            k.load(&mut Reader::new(&saved)).unwrap();
+            assert_eq!(k.door_open, open);
+        }
     }
 
     #[test]
