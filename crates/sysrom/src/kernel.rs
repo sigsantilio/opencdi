@@ -322,6 +322,14 @@ pub fn set_err(r: &mut Regs, code: u16) {
 // The id is the block's address; the next request lies 0x80 lower.
 pub const ALARM_BYTES: u32 = 0x80;
 
+// What is left of a sleep that a signal ends: a time asked in 1/256 s comes back in that unit, 0x80000001 as it was; the conversion of longer ones is inferred.
+fn sleep_rest(asked: u32, ticks: u32) -> u32 {
+    match asked >> 31 {
+        1 if ticks > 0 => 0x8000_0000 | (ticks * 256).div_ceil(100).min(asked & 0x7FFF_FFFF),
+        _ => ticks,
+    }
+}
+
 impl Kernel {
     pub fn new(idle_pc: u32) -> Self {
         Self {
@@ -985,7 +993,7 @@ impl Kernel {
         if sig == 1 {
             match p.state {
                 State::Sleep(w) => {
-                    p.regs.d[0] = w.saturating_sub(tick) as u32;
+                    p.regs.d[0] = sleep_rest(p.regs.d[0], w.saturating_sub(tick) as u32);
                     p.regs.pc = p.regs.pc.wrapping_add(4);
                     p.state = State::Ready;
                 }
@@ -1025,7 +1033,7 @@ impl Kernel {
         }
         if matches!(p.state, State::Sleep(_) | State::SleepForever) {
             if let State::Sleep(w) = p.state {
-                p.regs.d[0] = w.saturating_sub(tick) as u32;
+                p.regs.d[0] = sleep_rest(p.regs.d[0], w.saturating_sub(tick) as u32);
             }
             p.regs.pc = p.regs.pc.wrapping_add(4);
             p.state = State::Ready;
