@@ -43,15 +43,16 @@ A_STOP    equ 1
 A_ARM     equ 2
 * a timer interrupt each 10 ms during a play
 TICKS     equ 55
-PACKWORK  equ 258
-PACKREST  equ 172
-TURNWORK  equ 257
+PACKWORK  equ 232+IMPEG*26
+PACKREST  equ 155+IMPEG*17
+IDLEWORK  equ 17
+TURNWORK  equ 265-IMPEG*8
 SINGLE    equ $7FFFFFFF
 SECV      equ 2324
 SECA      equ 2304
 * 22.5 kHz: how long before its clock reference a sector goes, how long before its time the first picture may start
 LEAD      equ 300
-STARTONE  equ 400-IMPEG*100
+STARTONE  equ 440-IMPEG*140
 STARTSYNC equ 530-IMPEG*230
 * the same for a film of another rate than 25 pictures a second
 STARTFAST equ 315
@@ -273,7 +274,31 @@ getstat   movem.l d2-d7/a2-a4,-(sp)
           moveq #$0A,d2
           moveq #$08,d3
           bra.s dispatch
-setstat   movem.l d2-d7/a2-a4,-(sp)
+* an abort without a play, which titles poll, is answered at once
+setstat   cmpi.w #$100,d0
+          beq.s .video
+          cmpi.w #$11E,d0
+          bne.s .full
+          tst.b PD_TYP(a1)
+          beq.s .full
+          movea.l PD_DEV(a1),a0
+          movea.l V_STAT(a0),a0
+          tst.b S_AUD+H_PLAY(a0)
+          bne.s .full
+          bra.s .none
+.video    tst.b PD_TYP(a1)
+          bne.s .full
+          movea.l PD_DEV(a1),a0
+          movea.l V_STAT(a0),a0
+          tst.b S_VID+H_PLAY(a0)
+          bne.s .full
+* as long as the original takes
+.none     moveq #IDLEWORK,d0
+.wait     dbra d0,.wait
+          move.w #E_ABORT,d1
+          ori #1,ccr
+          rts
+.full     movem.l d2-d7/a2-a4,-(sp)
           movea.l PD_DEV(a1),a0
           movea.l V_STAT(a0),a2
           lea S_VID(a2),a3
@@ -1493,7 +1518,9 @@ irq       movem.l d2-d7/a1/a4-a5,-(sp)
           or.w d7,d0
           btst #8,d0
           beq.s .idle
-* and for a timer turn
+* and for a timer turn while pictures play
+          tst.b S_VID+H_PLAY(a2)
+          beq.s .idle
           move.w #TURNWORK,d0
 .work     dbra d0,.work
 .idle     movem.l (sp)+,d2-d7/a1/a4-a5
