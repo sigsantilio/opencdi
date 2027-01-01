@@ -768,7 +768,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial_disc = disc_arg.filter(|_| !standalone).and_then(|a| {
         find_file(&a).or_else(|| {
             let p = PathBuf::from(&a);
-            if p.exists() || opencdi::cdrom::parse_drive_letter(&p).is_some() { Some(p) } else { None }
+            if p.exists() || opencdi::cdrom::parse_drive_letter(&p).is_some() {
+                Some(p)
+            } else {
+                error!("Disc image {:?} not found", a);
+                None
+            }
         })
     });
 
