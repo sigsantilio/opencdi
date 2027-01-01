@@ -184,9 +184,7 @@ impl Kernel {
             self.abort_play(h, ci, 0);
             self.extra_lines += self.map_wait_490(h);
             // The title's handler starts 19 to 24 lines after the call, 2 to 4 later than ours did
-            if self.cart.is_none() {
-                self.extra_lines += 3;
-            }
+            self.extra_lines += if self.cart.is_some() { 7 } else { 3 };
             Out::Done
         } else {
             // SS_Abort with no play in progress on the drive returns E$Abort.

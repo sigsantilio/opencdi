@@ -429,7 +429,8 @@ impl Kernel {
         // Opening /mv takes 740 to 767 lines, the cartridge's own code 650 of them, /ma 326 to 415 with 99 of its own, a close 128 with 61.
         let lines = match op {
             // 22 to 24 lines
-            FM_SETSTAT if u.d[1] & 0xFFFF == 0x112 => GUEST_CALL_LINES + 6 - GUEST_ENTRY_LINES,
+            // the generated cartridge ROM takes these lines itself
+            FM_SETSTAT if u.d[1] & 0xFFFF == 0x112 && self.dir.find("ocmpeg").is_none() => GUEST_CALL_LINES + 6 - GUEST_ENTRY_LINES,
             FM_GETSTAT | FM_SETSTAT => GUEST_CALL_LINES - GUEST_ENTRY_LINES - 1,
             FM_OPEN | DRV_INIT if !failed => match (audio, h.mono4()) {
                 (true, false) => 240,

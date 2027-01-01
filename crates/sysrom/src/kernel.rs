@@ -915,7 +915,8 @@ impl Kernel {
             // 57 to 86 lines, and 15 for an unlink that leaves the module or 41 for one that removes it
             0x00 => if cart { 42 } else { 51 },
             // 8 to 9 lines
-            0x02 => if cart { 7 } else { 14 },
+            0x02 if cart => if r.ccr & 1 != 0 { 14 } else { 19 },
+            0x02 => 14,
             // 97 lines with a cartridge and 107 without, 25 for a detach
             0x80 => if cart { 66 } else { 106 },
             // 20 to 25 lines from call to call, 28 with 24
@@ -2652,7 +2653,7 @@ impl Kernel {
         if let Some(i) = self.dir.find_addr(r.a[2]) {
             if let Some((a, s)) = self.dir.unlink(i) {
                 self.mem.free(a, s);
-                self.extra_lines += 26;
+                self.extra_lines += if self.cart.is_some() { 23 } else { 26 };
             }
             self.sync_dir(h);
             Out::Done
