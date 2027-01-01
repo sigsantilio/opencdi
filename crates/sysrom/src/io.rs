@@ -1021,6 +1021,8 @@ impl Kernel {
             (0x2D, Dev::Cd { .. } | Dev::CdRaw { .. }) if set => return self.ss_play(h, ci, pi, r),
             (0x32, Dev::CdRaw { pos }) if set => return self.ss_cdda(h, *pos, r.d[2], r.a[0]),
             (0x31, Dev::Cd { .. }) if set => return self.ss_abort(h, ci, pi),
+            (0x33, Dev::Cd { .. } | Dev::CdRaw { .. }) if set => return self.ss_pause(h),
+            (0x37, Dev::Cd { .. } | Dev::CdRaw { .. }) if set => return self.ss_cont(h),
             // SS_Abort on the raw disc path ends the Red Book play.
             (0x31, Dev::CdRaw { .. }) if set => {
                 if self.plays.iter().any(|p| p.path == pi) {

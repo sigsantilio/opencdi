@@ -16,6 +16,12 @@ pub const PLAY_START_LINES_490: u64 = 1255;
 // The title's handler ends 12 to 18 lines later after the sector clock's edge than with the signal sent at the edge
 const SECTOR_SIGNAL_LINES_490: u64 = 13;
 
+// The due time of a play that the title paused.
+const PAUSED: u64 = u64::MAX;
+// A pause comes back after 161 lines on the 220 and 13 on the 490
+const PAUSE_LINES: u32 = 152;
+const PAUSE_LINES_490: u32 = 4;
+
 #[derive(Clone, Debug)]
 pub struct Play {
     pub pid: u16,
@@ -32,7 +38,7 @@ pub struct Play {
 impl Play {
     // A display interrupt 4 and 7 lines into SS_Play puts the whole play off by its time, one after 17 lines does not
     pub fn unsent(&self, h: &dyn Host) -> bool {
-        !h.mono4() && self.next_due > h.cycles() + (PLAY_START_LINES - PLAY_COMMAND_LINES) * h.cycles_per_line() as u64
+        !h.mono4() && self.next_due != PAUSED && self.next_due > h.cycles() + (PLAY_START_LINES - PLAY_COMMAND_LINES) * h.cycles_per_line() as u64
     }
 }
 
@@ -163,6 +169,30 @@ impl Kernel {
             // SS_Abort with no play in progress on the drive returns E$Abort.
             Out::Err(E_ABORT)
         }
+    }
+
+    // Green Book VII.2.2.3 (SS_Pause): the disc stays where it is, the play goes on from there at SS_Cont.
+    pub fn ss_pause(&mut self, h: &mut dyn Host) -> Out {
+        let due = self.plays.iter_mut().map(|p| &mut p.next_due).chain(self.cdda.as_mut().map(|c| &mut c.next_due));
+        due.for_each(|d| *d = PAUSED);
+        self.extra_lines += if h.mono4() { PAUSE_LINES_490 } else { PAUSE_LINES };
+        Out::Done
+    }
+
+    // Green Book VII.2.2.3 (SS_Cont).
+    pub fn ss_cont(&mut self, h: &mut dyn Host) -> Out {
+        let line = h.cycles_per_line() as u64;
+        // The first sector comes two sector times after the call on the 220; the 490 comes back 1,355 lines later, with the first sector
+        let first = if h.mono4() { Self::first_sector(h) } else { h.cycles() + 2 * h.cycles_per_sector() as u64 };
+        let mut paused = false;
+        for d in self.plays.iter_mut().map(|p| &mut p.next_due).chain(self.cdda.as_mut().map(|c| &mut c.next_due)).filter(|d| **d == PAUSED) {
+            *d = first;
+            paused = true;
+        }
+        if paused && h.mono4() {
+            self.extra_lines += ((first - h.cycles()) / line) as u32;
+        }
+        Out::Done
     }
 
     // Ends play `i`: status 0x8100 and E$Abort in its block, the block's signal goes to process `ci`.
@@ -499,5 +529,25 @@ mod tests {
         assert!(Kernel::play_sector(&mut p, &mut h, &mut sigs));
         assert_eq!(sigs, vec![0x3850]);
         assert_eq!(h.read_u16(0x2000) & 0x100, 0x100);
+    }
+
+    #[test]
+    fn a_paused_play_takes_no_sectors_until_it_continues() {
+        let mut h = TestHost::new();
+        let mut k = Kernel::new(0);
+        let play = |due| Play { pid: 2, pcb: 0x7000, path: 4, lbn: 10, start: 10, next_due: due, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
+        k.plays.push(play(5));
+        h.bus.cycles = 1_000;
+        k.ss_pause(&mut h);
+        assert!(!k.plays[0].unsent(&h));
+        h.bus.cycles = 900_000_000;
+        k.run_plays(&mut h);
+        assert_eq!((k.plays.len(), k.plays[0].lbn), (1, 10));
+        k.ss_cont(&mut h);
+        assert_eq!(k.plays[0].next_due, 900_000_000 + 2 * h.cycles_per_sector() as u64);
+        // a continue without a pause changes nothing
+        h.bus.cycles += 1_000;
+        k.ss_cont(&mut h);
+        assert_eq!(k.plays[0].next_due, 900_000_000 + 2 * h.cycles_per_sector() as u64);
     }
 }
