@@ -800,8 +800,14 @@ impl Kernel {
                     0x0A => if cart { 10 } else { 13 },
                     0x11 => if cart { 6 } else { 8 },
                     // 14 lines for one word, 34 for 144, 37 for 160, 44 to 48 for 240
-                    0x1C if cart => 13 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x1000) / 8,
-                    0x1C => 13 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x1000) / 7,
+                    // DC_PRdLCT takes time by the words it reads
+                    0x1B => 11 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x1000) * 87 / 1000,
+                    // DC_PWrLCT takes time by its rows and by its words
+                    0x1C => {
+                        let rows = (r.d[6] & 0xFFFF).min(0x800);
+                        let words = rows * (r.d[7] & 0xFFFF).clamp(1, 8);
+                        if cart { 9 + (rows * 88 + words * 57) / 1000 } else { 13 + (rows * 68 + words * 76) / 1000 }
+                    }
                     // 10 lines for one word, 12 for 8, 315 for 560 lines of 8 columns
                     0x08 if cart => {
                         let (rows, cols) = ((r.d[6] & 0xFFFF).min(0x800), (r.d[7] & 0xFFFF).clamp(1, 8));
@@ -817,10 +823,14 @@ impl Kernel {
                 // 55 to 59 lines
                 0x3B if call == 0x8E && r.d[2] & 0xFFFF == 0 && cart && r.d[4] == 18 => 54,
                 0x3B if call == 0x8E && r.d[2] & 0xFFFF == 0 && cart => (37 + r.d[4].min(0x400) * 185 / 100).max(63),
+                // closing a sound map gives back two blocks of memory
+                0x3B if call == 0x8E && r.d[2] & 0xFFFF == 4 && r.ccr & 1 == 0 => if cart { 22 } else { 29 },
                 0x3B if call == 0x8D && cart => 6,
                 // By whole sectors of 18 groups, 68 lines for one, 91 for two, 124 for three, 210 for six
                 0x3B if call == 0x8E && r.d[2] & 0xFFFF == 0 => (37 + r.d[4].clamp(1, 0x400).div_ceil(18) * 18 * 1585 / 1000).max(67),
                 // SS_DM create takes 78 lines plus 8.6 lines per KB, interrupts included, of the size in d6, the driver clears the bitmap it allocates
+                // closing a drawmap gives back four blocks of memory; the time with a cartridge is inferred
+                0x51 if call == 0x8E && r.d[2] & 0xFFFF == 0x0C && r.ccr & 1 == 0 => if cart { 34 } else { 46 },
                 0x51 if call == 0x8E && r.d[2] & 0xFFFF == 0 => 78 + (r.d[6] as u64 * 843 / 100_000).min(4000) as u32,
                 // SM_Out 26 lines
                 // 19 while another map plays
