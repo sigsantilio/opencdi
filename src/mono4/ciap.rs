@@ -434,6 +434,10 @@ impl Ciap {
             self.cdda_sectors += 1;
         }
         self.repair(lba, &mut raw);
+        // A data read finds no sync pattern on an audio track, so nothing is delivered.
+        if !self.cdda && raw[1..11] != [0xFF; 10] && cd.track_at_lba(lba).is_some_and(|t| t.control & 0x40 == 0) {
+            return;
+        }
         let (file, channel, submode) = (raw[16], raw[17], raw[18]);
         let selecting = std::mem::replace(&mut self.selecting, self.asel);
         if selecting && !self.selected(file, channel, submode) {
@@ -740,9 +744,11 @@ mod tests {
         c.drive(super::super::ikat::DriveEvent::Play(2));
         c.tick(period * 3, period, &mut cd, &mut audio);
         assert_eq!((c.cdda_sectors, audio.sfx.len(), audio.main.len()), (2, ADPCM_LATENCY + 2 * 588, 0));
+        let sectors = c.sectors;
         c.drive(super::super::ikat::DriveEvent::Seek(2));
         c.tick(period * 3, period, &mut cd, &mut audio);
-        assert_eq!((c.cdda, c.cdda_sectors), (false, 2));
+        assert_eq!((c.cdda, c.cdda_sectors, c.lba), (false, 2, 4));
+        assert_eq!(c.sectors, sectors, "a data read finds no sectors on an audio track");
         c.drive(super::super::ikat::DriveEvent::Play(2));
         c.drive(super::super::ikat::DriveEvent::Stop);
         assert!(!c.cdda);
