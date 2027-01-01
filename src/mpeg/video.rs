@@ -1309,7 +1309,10 @@ impl Video {
         }
 
         while is_slice_start_code(self.start_code) {
-            self.decode_slice(self.start_code & 0xFF);
+            // A damaged or cut off slice must not read into the next start code.
+            let end = self.buffer.next_start_code_bit();
+            self.decode_slice(self.start_code & 0xFF, end);
+            self.buffer.bit_index = self.buffer.bit_index.min(end);
             if self.macroblock_address >= self.mb_size as i32 - 1 {
                 break;
             }
@@ -1324,7 +1327,7 @@ impl Video {
         true
     }
 
-    fn decode_slice(&mut self, slice: i32) {
+    fn decode_slice(&mut self, slice: i32, end: usize) {
         self.slice_begin = true;
         self.macroblock_address = (slice - 1) * self.mb_width as i32 - 1;
 
@@ -1343,7 +1346,9 @@ impl Video {
 
         loop {
             self.decode_macroblock();
-            if self.macroblock_address >= self.mb_size as i32 - 1 || !self.buffer.peek_non_zero(23)
+            if self.macroblock_address >= self.mb_size as i32 - 1
+                || self.buffer.bit_index >= end
+                || !self.buffer.peek_non_zero(23)
             {
                 break;
             }
@@ -1618,6 +1623,7 @@ let predictor = self.dc_predictor[plane_index];
 
             n += run as usize;
             if n >= 64 {
+                self.block_data = [0; 64];
                 return; // invalid
             }
 
@@ -2109,6 +2115,51 @@ mod edge_mc_tests {
             meta.push((f.temporal_reference, f.picture_type));
         }
         assert_eq!(meta, vec![(2, 1), (3, 3), (4, 3), (5, 2), (8, 2)]);
+    }
+}
+
+#[cfg(test)]
+mod accuracy_tests {
+    use super::Video;
+
+    fn bytes(bits: &str) -> Vec<u8> {
+        bits.as_bytes().chunks(8).map(|b| (0..8).fold(0, |v, i| v << 1 | u8::from(b.get(i) == Some(&b'1')))).collect()
+    }
+
+    // A 32x32 intra picture, its first luma block 31 steps brighter than the one before.
+    fn intra_picture(macroblocks: usize, tail: &str) -> Vec<u8> {
+        let first = "11".to_owned() + "1110" + "11111" + "10" + &"10010".repeat(3) + &"0010".repeat(2);
+        let mut v = vec![0, 0, 1, 0x00, 0x00, 0x08, 0xFF, 0xF8, 0, 0, 1, 0x01];
+        v.extend(bytes(&("010000".to_owned() + &first.repeat(macroblocks) + tail)));
+        v
+    }
+
+    #[test]
+    fn cut_off_slice_leaves_the_next_picture_whole() {
+        let mut head = vec![0, 0, 1, 0xB3, 2, 0, 32, 0x13, 0xFF, 0xFF, 0xE0, 0x00];
+        let gop = [0, 0, 1, 0xB8, 0x00, 0x08, 0x00, 0x00];
+        head.extend(gop);
+        let mut clean = head.clone();
+        clean.extend(intra_picture(4, ""));
+        clean.extend([0, 0, 1, 0xB7]);
+        let mut cut = head;
+        cut.extend(intra_picture(1, "1111101111110000001")); // ends inside an escape code
+        cut.extend(gop);
+        cut.extend(intra_picture(4, ""));
+        cut.extend([0, 0, 1, 0xB7]);
+
+        let last = |es: Vec<u8>| {
+            let mut v = Video::new(es);
+            let mut shown = Vec::new();
+            while let Some(i) = v.decode() {
+                shown.push(v.frame(i).y.data.clone());
+            }
+            (shown.len(), shown.pop().unwrap())
+        };
+        let (one, whole) = last(clean);
+        let (two, after_cut) = last(cut);
+        assert_eq!((one, two), (1, 2));
+        assert!(whole[0] > 128 && whole == after_cut);
     }
 }
 

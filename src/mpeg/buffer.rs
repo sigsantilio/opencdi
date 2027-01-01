@@ -152,6 +152,13 @@ impl Buffer {
         None
     }
 
+    /// Bit position of the next `00 00 01` at or after the read position, or the end of the buffer.
+    pub fn next_start_code_bit(&self) -> usize {
+        let from = (self.bit_index >> 3).min(self.bytes.len());
+        let found = self.bytes[from..].windows(3).position(|w| w == [0, 0, 1]);
+        found.map_or(self.len_bits(), |i| (from + i) << 3)
+    }
+
     /// Current read position in bytes (rounded down).
     pub fn tell(&self) -> usize {
         self.bit_index >> 3
