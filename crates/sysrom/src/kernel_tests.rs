@@ -640,7 +640,7 @@ fn a_play_that_ends_on_a_sector_without_data_sends_its_signal_sooner() {
         h.write_u32(0x7004, 1);
         h.write_u32(0x7008, 1);
         let now = h.cycles();
-        k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 0, start: 0, next_due: now, filled: Default::default(), counted: false, kind: Sector::Skipped });
+        k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 0, start: 0, at: 0, sound: false, next_due: now, filled: Default::default(), counted: false, kind: Sector::Skipped });
         k.run_plays(&mut h);
         assert!(k.plays.is_empty());
         (k.ucm.sig_due[0].0 - now) / h.cycles_per_line() as u64
@@ -662,7 +662,7 @@ fn a_record_end_without_data_sends_its_signal_sooner_when_the_play_goes_on() {
         h.write_u32(0x7004, 3);
         h.write_u32(0x7008, 1);
         let now = h.cycles();
-        k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 0, start: 0, next_due: now, filled: Default::default(), counted: false, kind: Sector::Skipped });
+        k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 0, start: 0, at: 0, sound: false, next_due: now, filled: Default::default(), counted: false, kind: Sector::Skipped });
         k.run_plays(&mut h);
         assert_eq!(k.plays.len(), 1, "two records are left");
         (k.ucm.sig_due[0].0 - now) / h.cycles_per_line() as u64
@@ -677,7 +677,7 @@ fn aborting_a_play_marks_its_block_and_queues_its_signal() {
     h.run_lines(&mut k, 50);
     h.write_u16(0x7000, 0x0048);
     h.write_u16(0x7002, 0x0284);
-    k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 10, start: 10, next_due: 0, filled: Default::default(), counted: false, kind: Sector::Skipped });
+    k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 10, start: 10, at: 10, sound: false, next_due: 0, filled: Default::default(), counted: false, kind: Sector::Skipped });
     k.abort_play(&mut h, 2, 0);
     assert!(k.plays.is_empty());
     assert_eq!(h.read_u16(0x7000), 0x8148);
@@ -2117,7 +2117,7 @@ fn a_display_interrupt_early_in_a_play_command_puts_the_play_off() {
     let line = h.cycles_per_line() as u64;
     let put_off = |k: &mut Kernel, h: &mut dyn Host, into: u64| {
         let due = h.cycles() + (crate::play::PLAY_START_LINES - into) * line;
-        k.plays = vec![crate::play::Play { pid: pid as u16, pcb: 0x7000, path: 4, lbn: 10, start: 10, next_due: due, filled: Default::default(), counted: false, kind: Sector::Skipped }];
+        k.plays = vec![crate::play::Play { pid: pid as u16, pcb: 0x7000, path: 4, lbn: 10, start: 10, at: 10, sound: false, next_due: due, filled: Default::default(), counted: false, kind: Sector::Skipped }];
         k.procs[pid].as_mut().unwrap().state = State::Delay(h.cycles() + 10 * line);
         k.cur = None;
         k.video_isr_start(h);
@@ -2421,7 +2421,7 @@ fn a_sector_for_a_buffer_that_is_still_full_ends_the_play_with_an_overrun() {
     h.write_u32(0x720A, 0x7400);
     h.write_u32(0x720E, 1);
     let now = h.cycles();
-    k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 0, start: 0, next_due: now, filled: Default::default(), counted: false, kind: Sector::Skipped });
+    k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 0, start: 0, at: 0, sound: false, next_due: now, filled: Default::default(), counted: false, kind: Sector::Skipped });
     k.run_plays(&mut h);
     assert!(k.plays.is_empty());
     assert_eq!((h.read_u16(0x7000), h.read_u16(0x7002)), (0x8108, 0xF4));

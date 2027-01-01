@@ -29,6 +29,10 @@ pub struct Play {
     pub path: usize,
     pub lbn: u32,
     pub start: u32,
+    // the sector SS_Pos gives
+    pub at: u32,
+    // the last selected sector was a sound sector
+    pub sound: bool,
     pub next_due: u64,
     pub filled: HashMap<u32, u32>,
     pub counted: bool,
@@ -36,6 +40,16 @@ pub struct Play {
 }
 
 impl Play {
+    // After a sector: the position follows every sector on the 490, only selected ones on the 220 (play_position).
+    fn moved(&mut self, mono4: bool) {
+        match self.kind {
+            _ if mono4 => self.at = self.lbn,
+            Sector::Copied => self.at = self.lbn,
+            Sector::Heard => self.at = self.lbn - self.sound as u32,
+            _ => {}
+        }
+    }
+
     // A display interrupt 4 and 7 lines into SS_Play puts the whole play off by its time, one after 17 lines does not
     pub fn unsent(&self, h: &dyn Host) -> bool {
         !h.mono4() && self.next_due != PAUSED && self.next_due > h.cycles() + (PLAY_START_LINES - PLAY_COMMAND_LINES) * h.cycles_per_line() as u64
@@ -148,7 +162,7 @@ impl Kernel {
             _ => return Out::Err(E_BPNUM),
         };
         self.log(&format!("f={} l={} start play lbn {lbn} pcb {:06X}", h.field() + 1, h.scanline(), r.a[0]));
-        self.plays.push(Play { pid: ci as u16, pcb: r.a[0], path: pi, lbn, start: lbn, next_due: Self::first_sector(h), filled: HashMap::new(), counted: h.read_u32(r.a[0] + 4) != 0, kind: Sector::Skipped });
+        self.plays.push(Play { pid: ci as u16, pcb: r.a[0], path: pi, lbn, start: lbn, at: lbn, sound: false, next_due: Self::first_sector(h), filled: HashMap::new(), counted: h.read_u32(r.a[0] + 4) != 0, kind: Sector::Skipped });
         // The call takes 43 to 44 lines there, 36 to 38 with a cartridge, 15 on the 220
         if h.mono4() {
             self.extra_lines += if self.cart.is_some() { 23 } else { 28 };
@@ -218,17 +232,19 @@ impl Kernel {
         }
     }
 
-    // Position seen by SS_Pos during a play: sectors played, in steps of four.
+    // Position seen by SS_Pos during a play.
+    // On the 220 the sector after the last selected one, or that one itself if it only sounded; sectors that are not selected do not count; on the 490 every sector does
     pub fn play_position(&self, pi: usize, e_lbn: u32) -> Option<u32> {
         let p = self.plays.iter().find(|p| p.path == pi)?;
-        Some((p.start - e_lbn + (p.lbn - p.start) / 4 * 4) * 2048)
+        Some((p.at - e_lbn) * 2048)
     }
 
     // The file position moves to the sector after the last one played (Green Book VII.2.2.3, SS_Play).
+    // On the 220 a play that ends on a sound sector leaves the position on that sector, on the 490 after it
     fn end_play_position(&mut self, p: &Play) {
         match self.io.paths.get_mut(p.path).and_then(|x| x.as_mut()).map(|x| &mut x.dev) {
-            Some(Dev::Cd { e, pos }) => *pos = (p.lbn - e.lbn) * 2048,
-            Some(Dev::CdRaw { pos }) => *pos = p.lbn.wrapping_mul(2048),
+            Some(Dev::Cd { e, pos }) => *pos = (p.at - e.lbn) * 2048,
+            Some(Dev::CdRaw { pos }) => *pos = p.at.wrapping_mul(2048),
             _ => {}
         }
     }
@@ -244,6 +260,7 @@ impl Kernel {
                 self.plays[i].next_due += cps;
                 let n = sigs.len();
                 done = Self::play_sector(&mut self.plays[i], h, &mut sigs);
+                self.plays[i].moved(h.mono4());
                 self.sector_irq(h, self.plays[i].kind, sigs.len() - n);
             }
             let (pid, pcb, kind) = (self.plays[i].pid, self.plays[i].pcb, self.plays[i].kind);
@@ -333,6 +350,7 @@ impl Kernel {
         h.write_u16(pcb, stat);
         let audio = sm & 4 != 0;
         p.kind = Sector::Heard;
+        p.sound = audio;
         let mut to_memory = true;
         let to_audio = (h.read_u16(pcb + 12) >> ch.min(15)) & 1 == 1;
         if audio && ch < 16 && to_audio {
@@ -353,6 +371,7 @@ impl Kernel {
                 // PCB_Stat 0x8162, error 0xF4 in PCB_Sig, the file position on the refused sector
                 if pcl != 0 && h.read_u8(pcl) & 1 != 0 {
                     p.lbn -= 1;
+                    p.sound = false;
                     h.write_u16(pcb, 0x8100 | sm as u16);
                     let sig = h.read_u16(pcb + 2);
                     h.write_u16(pcb + 2, crate::err::E_READ);
@@ -467,6 +486,21 @@ mod tests {
     }
 
     #[test]
+    fn the_position_of_a_play_follows_selected_sectors_on_the_220_and_all_on_the_490() {
+        for (mono4, want) in [(false, [0, 2, 2, 4]), (true, [1, 2, 3, 4])] {
+            let mut h = TestHost::new();
+            // not selected, without a type, sound to the processor, without a type
+            h.bus.sectors = [(1, 0x60), (0, 0x60), (0, 0x64), (0, 0x60)].map(|(ch, sm)| { let mut raw = [0u8; SECTOR_RAW]; (raw[17], raw[18]) = (ch, sm); raw }).to_vec();
+            h.write_u32(0x2004, 9);
+            h.write_u32(0x2008, 1);
+            h.write_u16(0x200C, 1);
+            let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, at: 0, sound: false, next_due: 0, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
+            let got = [0; 4].map(|_| { Kernel::play_sector(&mut p, &mut h, &mut Vec::new()); p.moved(mono4); p.at });
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
     fn a_trigger_sector_signals_the_pcb_even_on_an_unselected_channel() {
         let mut h = TestHost::new();
         let mut raw = [0u8; SECTOR_RAW];
@@ -477,7 +511,7 @@ mod tests {
         h.write_u16(0x2002, 0xFC00);
         h.write_u32(0x2004, 1);
         h.write_u32(0x2008, 0x8000);
-        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, next_due: 0, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
+        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, at: 0, sound: false, next_due: 0, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
         let mut sigs = Vec::new();
         assert!(!Kernel::play_sector(&mut p, &mut h, &mut sigs));
         assert_eq!(sigs, vec![0xFC00]);
@@ -501,7 +535,7 @@ mod tests {
         h.write_u32(0x300A, 0x4000);
         h.write_u32(0x300E, 1);
         h.write_u16(0x3004, 0x0200);
-        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, next_due: 0, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
+        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, at: 0, sound: false, next_due: 0, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
         let mut sigs = Vec::new();
         Kernel::play_sector(&mut p, &mut h, &mut sigs);
         assert_eq!(sigs, vec![0x0200, 0x0500]);
@@ -513,7 +547,7 @@ mod tests {
         h.bus.sectors = vec![[0u8; SECTOR_RAW]; 2];
         h.write_u16(0x2002, 0x1008);
         h.write_u32(0x2004, 0);
-        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, next_due: 0, filled: HashMap::new(), counted: true, kind: Sector::Skipped };
+        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, at: 0, sound: false, next_due: 0, filled: HashMap::new(), counted: true, kind: Sector::Skipped };
         let mut sigs = Vec::new();
         assert!(Kernel::play_sector(&mut p, &mut h, &mut sigs));
         assert_eq!(sigs, vec![0x1008]);
@@ -532,7 +566,7 @@ mod tests {
         h.write_u16(0x2002, 0x3850);
         h.write_u32(0x2004, 5);
         h.write_u32(0x2008, 1);
-        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, next_due: 0, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
+        let mut p = Play { pid: 2, pcb: 0x2000, path: 0, lbn: 0, start: 0, at: 0, sound: false, next_due: 0, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
         let mut sigs = Vec::new();
         assert!(Kernel::play_sector(&mut p, &mut h, &mut sigs));
         assert_eq!(sigs, vec![0x3850]);
@@ -543,7 +577,7 @@ mod tests {
     fn a_paused_play_takes_no_sectors_until_it_continues() {
         let mut h = TestHost::new();
         let mut k = Kernel::new(0);
-        let play = |due| Play { pid: 2, pcb: 0x7000, path: 4, lbn: 10, start: 10, next_due: due, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
+        let play = |due| Play { pid: 2, pcb: 0x7000, path: 4, lbn: 10, start: 10, at: 10, sound: false, next_due: due, filled: HashMap::new(), counted: false, kind: Sector::Skipped };
         k.plays.push(play(5));
         h.bus.cycles = 1_000;
         k.ss_pause(&mut h);
