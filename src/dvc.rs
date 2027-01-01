@@ -1454,8 +1454,11 @@ impl Dvc {
                     // Dedicated FMA audio streams (DMA/PIO) are independent of FMV video resets and must preserve the audio clock.
                     if !self.fma_dma_seen {
                         self.reset_audio_parser();
-                        self.dclk = 0;
-                        self.dclk_accum = 0;
+                        // The VMPEG sound clock keeps running: the sound driver times a waiting buffer against it.
+                        if self.impeg {
+                            self.dclk = 0;
+                            self.dclk_accum = 0;
+                        }
                     }
                     self.set_fmv_word(FMV_ISR, 0);
                 }
@@ -2565,17 +2568,21 @@ mod timing_tests {
     }
 
     #[test]
-    fn system_reset_clears_buffered_audio_and_the_clock_but_keeps_audio_playing() {
-        let mut d = Dvc::new();
-        d.audio_enabled = true;
-        d.fma_started = true;
-        d.fma_stream_fifo.extend_from_slice(&silent_frame());
-        d.audio_out.push_back((0.5, 0.5));
-        d.dclk = 1234;
-        d.set_fmv_word(FMV_SYSCMD, 0x0100);
-        d.handle_fmv_write(FMV_SYSCMD);
-        assert!(d.fma_stream_fifo.is_empty() && d.audio_out.is_empty());
-        assert!(!d.fma_started && d.audio_enabled && d.dclk == 0);
+    fn system_reset_clears_buffered_audio_but_keeps_audio_playing_and_the_vmpeg_clock_running() {
+        for (impeg, clock) in [(false, 1234), (true, 0)] {
+            let mut d = Dvc::new();
+            d.impeg = impeg;
+            d.audio_enabled = true;
+            d.fma_started = true;
+            d.fma_stream_fifo.extend_from_slice(&silent_frame());
+            d.audio_out.push_back((0.5, 0.5));
+            d.dclk = 1234;
+            d.set_fmv_word(FMV_SYSCMD, 0x0100);
+            d.handle_fmv_write(FMV_SYSCMD);
+            assert!(d.fma_stream_fifo.is_empty() && d.audio_out.is_empty());
+            assert!(!d.fma_started && d.audio_enabled);
+            assert_eq!(d.dclk, clock);
+        }
     }
 
     #[test]
