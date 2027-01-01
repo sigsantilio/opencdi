@@ -47,11 +47,18 @@ const INTRA_QUANT_MATRIX: [u8; 64] = [
 
 const NON_INTRA_QUANT_MATRIX: [u8; 64] = [16; 64];
 
-const PREMULTIPLIER_MATRIX: [i32; 64] = [
-    32, 44, 42, 38, 32, 25, 17, 9, 44, 62, 58, 52, 44, 35, 24, 12, 42, 58, 55, 49, 42, 33, 23, 12,
-    38, 52, 49, 44, 38, 30, 20, 10, 32, 44, 42, 38, 32, 25, 17, 9, 25, 35, 33, 30, 25, 20, 14, 7,
-    17, 24, 23, 20, 17, 14, 9, 5, 9, 12, 12, 10, 9, 7, 5, 2,
-];
+/// Scale of each transform row and column, taken out of the transform itself: 1 for the first, cos(k * pi / 16) * sqrt(2) for the others.
+const IDCT_SCALE: [f32; 8] = [1.0, 1.387_039_8, 1.306_563, 1.175_875_6, 1.0, 0.785_694_96, 0.541_196_1, 0.275_899_38];
+
+const PREMULTIPLIER_MATRIX: [f32; 64] = {
+    let mut m = [0.0; 64];
+    let mut i = 0;
+    while i < 64 {
+        m[i] = IDCT_SCALE[i / 8] * IDCT_SCALE[i % 8] / 8.0;
+        i += 1;
+    }
+    m
+};
 
 // VLC tables. Each entry is (index, value): index > 0 points to the next node
 // (`index + bit`), index <= 0 terminates with `value`.
@@ -1309,7 +1316,10 @@ impl Video {
         }
 
         while is_slice_start_code(self.start_code) {
-            self.decode_slice(self.start_code & 0xFF);
+            // A damaged or cut off slice must not read into the next start code.
+            let end = self.buffer.next_start_code_bit();
+            self.decode_slice(self.start_code & 0xFF, end);
+            self.buffer.bit_index = self.buffer.bit_index.min(end);
             if self.macroblock_address >= self.mb_size as i32 - 1 {
                 break;
             }
@@ -1324,7 +1334,7 @@ impl Video {
         true
     }
 
-    fn decode_slice(&mut self, slice: i32) {
+    fn decode_slice(&mut self, slice: i32, end: usize) {
         self.slice_begin = true;
         self.macroblock_address = (slice - 1) * self.mb_width as i32 - 1;
 
@@ -1343,7 +1353,9 @@ impl Video {
 
         loop {
             self.decode_macroblock();
-            if self.macroblock_address >= self.mb_size as i32 - 1 || !self.buffer.peek_non_zero(23)
+            if self.macroblock_address >= self.mb_size as i32 - 1
+                || self.buffer.bit_index >= end
+                || !self.buffer.peek_non_zero(23)
             {
                 break;
             }
@@ -1577,7 +1589,7 @@ let predictor = self.dc_predictor[plane_index];
             }
 
             self.dc_predictor[plane_index] = self.block_data[0];
-            self.block_data[0] <<= 3 + 5;
+            self.block_data[0] *= 8;
             n = 1;
         }
 
@@ -1618,24 +1630,16 @@ let predictor = self.dc_predictor[plane_index];
 
             n += run as usize;
             if n >= 64 {
+                self.block_data = [0; 64];
                 return; // invalid
             }
 
             let de_zig_zagged = ZIG_ZAG[n];
             n += 1;
 
-            // Dequantize, oddify, clip.
-            level <<= 1;
-            if !intra {
-                level += if level < 0 { -1 } else { 1 };
-            }
-            level = (level * self.quantizer_scale * quant_matrix[de_zig_zagged] as i32) >> 4;
-            if (level & 1) == 0 {
-                level -= if level > 0 { 1 } else { -1 };
-            }
-            level = level.clamp(-2048, 2047);
+            let level = dequantize(level, intra, self.quantizer_scale, quant_matrix[de_zig_zagged]);
 
-            self.block_data[de_zig_zagged] = level * PREMULTIPLIER_MATRIX[de_zig_zagged];
+            self.block_data[de_zig_zagged] = level;
         }
 
         // Move the block into its plane.
@@ -1672,13 +1676,13 @@ let predictor = self.dc_predictor[plane_index];
 
         if intra {
             if n_is_one {
-                let value = clamp_u8((s[0] + 128) >> 8);
+                let value = clamp_u8((s[0] + 4) >> 3);
                 block_set_const(d, di, dw, value);
             } else {
                 block_set_overwrite(d, di, dw, &s);
             }
         } else if n_is_one {
-            let value = (s[0] + 128) >> 8;
+            let value = (s[0] + 4) >> 3;
             block_set_add_const(d, di, dw, value);
         } else {
             block_set_add(d, di, dw, &s);
@@ -1828,68 +1832,69 @@ fn process_macroblock(
     }
 }
 
-fn idct(block: &mut [i32; 64]) {
-    // Transform columns.
-    for i in 0..8 {
-        let b1 = block[4 * 8 + i];
-        let b3 = block[2 * 8 + i] + block[6 * 8 + i];
-        let b4 = block[5 * 8 + i] - block[3 * 8 + i];
-        let tmp1 = block[8 + i] + block[7 * 8 + i];
-        let tmp2 = block[3 * 8 + i] + block[5 * 8 + i];
-        let b6 = block[8 + i] - block[7 * 8 + i];
-        let b7 = tmp1 + tmp2;
-        let m0 = block[i];
-        let x4 = ((b6 * 473 - b4 * 196 + 128) >> 8) - b7;
-        let x0 = x4 - (((tmp1 - tmp2) * 362 + 128) >> 8);
-        let x1 = m0 - b1;
-        let x2 = (((block[2 * 8 + i] - block[6 * 8 + i]) * 362 + 128) >> 8) - b3;
-        let x3 = m0 + b1;
-        let y3 = x1 + x2;
-        let y4 = x3 + b3;
-        let y5 = x1 - x2;
-        let y6 = x3 - b3;
-        let y7 = -x0 - ((b4 * 473 + b6 * 196 + 128) >> 8);
-        block[i] = b7 + y4;
-        block[8 + i] = x4 + y3;
-        block[2 * 8 + i] = y5 - x0;
-        block[3 * 8 + i] = y6 - y7;
-        block[4 * 8 + i] = y6 + y7;
-        block[5 * 8 + i] = x0 + y5;
-        block[6 * 8 + i] = y3 - x4;
-        block[7 * 8 + i] = y4 - b7;
+/// Dequantize, oddify, clip. The division cuts toward zero for both signs and a zero stays zero.
+fn dequantize(level: i32, intra: bool, scale: i32, weight: u8) -> i32 {
+    let mut level = level * 2;
+    if !intra {
+        level += level.signum();
     }
+    level = level * scale * i32::from(weight) / 16;
+    if level & 1 == 0 {
+        level -= level.signum();
+    }
+    level.clamp(-2048, 2047)
+}
 
-    // Transform rows.
-    let mut i = 0;
-    while i < 64 {
-        let b1 = block[4 + i];
-        let b3 = block[2 + i] + block[6 + i];
-        let b4 = block[5 + i] - block[3 + i];
-        let tmp1 = block[1 + i] + block[7 + i];
-        let tmp2 = block[3 + i] + block[5 + i];
-        let b6 = block[1 + i] - block[7 + i];
+/// One pass of the transform over eight rows of eight columns.
+fn idct_pass(b: &mut [[f32; 8]; 8]) {
+    for i in 0..8 {
+        let b1 = b[4][i];
+        let b3 = b[2][i] + b[6][i];
+        let b4 = b[5][i] - b[3][i];
+        let tmp1 = b[1][i] + b[7][i];
+        let tmp2 = b[3][i] + b[5][i];
+        let b6 = b[1][i] - b[7][i];
         let b7 = tmp1 + tmp2;
-        let m0 = block[i];
-        let x4 = ((b6 * 473 - b4 * 196 + 128) >> 8) - b7;
-        let x0 = x4 - (((tmp1 - tmp2) * 362 + 128) >> 8);
+        let m0 = b[0][i];
+        let x4 = b6 * 1.847_759_1 - b4 * 0.765_366_85 - b7;
+        let x0 = x4 - (tmp1 - tmp2) * std::f32::consts::SQRT_2;
         let x1 = m0 - b1;
-        let x2 = (((block[2 + i] - block[6 + i]) * 362 + 128) >> 8) - b3;
+        let x2 = (b[2][i] - b[6][i]) * std::f32::consts::SQRT_2 - b3;
         let x3 = m0 + b1;
         let y3 = x1 + x2;
         let y4 = x3 + b3;
         let y5 = x1 - x2;
         let y6 = x3 - b3;
-        let y7 = -x0 - ((b4 * 473 + b6 * 196 + 128) >> 8);
-        block[i] = (b7 + y4 + 128) >> 8;
-        block[1 + i] = (x4 + y3 + 128) >> 8;
-        block[2 + i] = (y5 - x0 + 128) >> 8;
+        let y7 = -x0 - (b4 * 1.847_759_1 + b6 * 0.765_366_85);
+        b[0][i] = b7 + y4;
+        b[1][i] = x4 + y3;
+        b[2][i] = y5 - x0;
+        b[3][i] = y6 - y7;
+        b[4][i] = y6 + y7;
+        b[5][i] = x0 + y5;
+        b[6][i] = y3 - x4;
+        b[7][i] = y4 - b7;
+    }
+}
 
-block[3 + i] = (y6 - y7 + 128) >> 8;
-        block[4 + i] = (y6 + y7 + 128) >> 8;
-        block[5 + i] = (x0 + y5 + 128) >> 8;
-        block[6 + i] = (y3 - x4 + 128) >> 8;
-        block[7 + i] = (y4 - b7 + 128) >> 8;
-        i += 8;
+fn idct(block: &mut [i32; 64]) {
+    let mut a = [[0.0f32; 8]; 8];
+    for i in 0..64 {
+        a[i / 8][i % 8] = block[i] as f32 * PREMULTIPLIER_MATRIX[i];
+    }
+    idct_pass(&mut a);
+    let mut t = [[0.0f32; 8]; 8];
+    for y in 0..8 {
+        for x in 0..8 {
+            t[x][y] = a[y][x];
+        }
+    }
+    idct_pass(&mut t);
+    // With 1.5 * 2^23 added, the low bits of the float are the value rounded to the nearest integer.
+    for y in 0..8 {
+        for x in 0..8 {
+            block[y * 8 + x] = (t[x][y] + 12_582_912.0).to_bits() as i32 - 0x4B40_0000;
+        }
     }
 }
 
@@ -2109,6 +2114,101 @@ mod edge_mc_tests {
             meta.push((f.temporal_reference, f.picture_type));
         }
         assert_eq!(meta, vec![(2, 1), (3, 3), (4, 3), (5, 2), (8, 2)]);
+    }
+}
+
+#[cfg(test)]
+mod accuracy_tests {
+    use super::{dequantize, idct, Video};
+
+    #[test]
+    fn dequantize_cuts_toward_zero_for_both_signs() {
+        assert_eq!(dequantize(1, true, 3, 22), 7); // 132 / 16 = 8, made odd
+        assert_eq!(dequantize(-1, true, 3, 22), -7);
+        assert_eq!(dequantize(1, true, 1, 4), 0);
+        assert_eq!(dequantize(-1, true, 1, 4), 0);
+        assert_eq!(dequantize(2, false, 4, 16), 19);
+        assert_eq!(dequantize(-2, false, 4, 16), -19);
+        assert_eq!(dequantize(255, true, 31, 83), 2047);
+        assert_eq!(dequantize(-255, true, 31, 83), -2048);
+    }
+
+    // Accuracy limits of IEEE 1180 against the transform computed in double precision.
+    #[test]
+    fn idct_matches_the_exact_transform() {
+        let c: Vec<Vec<f64>> = (0..8)
+            .map(|u| {
+                let k = if u == 0 { 0.125f64.sqrt() } else { 0.5 };
+                (0..8).map(|x| k * ((2 * x + 1) as f64 * u as f64 * std::f64::consts::PI / 16.0).cos()).collect()
+            })
+            .collect();
+        let mut seed = 1u32;
+        let (mut square, mut sum, blocks) = (0.0f64, 0.0f64, 500);
+        for n in 0..blocks {
+            let limit = [5, 256, 300][n % 3];
+            let pixels: Vec<f64> = (0..64)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    f64::from((seed >> 16) as i32 % (2 * limit + 1) - limit)
+                })
+                .collect();
+            let mut coeff = [0i32; 64];
+            for i in 0..64 {
+                let v: f64 = (0..64).map(|p| pixels[p] * c[i / 8][p / 8] * c[i % 8][p % 8]).sum();
+                coeff[i] = (v.round() as i32).clamp(-2048, 2047);
+            }
+            let mut ours = coeff;
+            idct(&mut ours);
+            for p in 0..64 {
+                let exact: f64 = (0..64).map(|i| f64::from(coeff[i]) * c[i / 8][p / 8] * c[i % 8][p % 8]).sum();
+                let e = f64::from(ours[p]) - exact.round();
+                assert!(e.abs() <= 1.0);
+                square += e * e;
+                sum += e;
+            }
+        }
+        let n = (blocks * 64) as f64;
+        assert!(square / n <= 0.02 && (sum / n).abs() <= 0.0015, "{} {}", square / n, sum / n);
+    }
+
+    fn bytes(bits: &str) -> Vec<u8> {
+        bits.as_bytes().chunks(8).map(|b| (0..8).fold(0, |v, i| v << 1 | u8::from(b.get(i) == Some(&b'1')))).collect()
+    }
+
+    // A 32x32 intra picture, its first luma block 31 steps brighter than the one before.
+    fn intra_picture(macroblocks: usize, tail: &str) -> Vec<u8> {
+        let first = "11".to_owned() + "1110" + "11111" + "10" + &"10010".repeat(3) + &"0010".repeat(2);
+        let mut v = vec![0, 0, 1, 0x00, 0x00, 0x08, 0xFF, 0xF8, 0, 0, 1, 0x01];
+        v.extend(bytes(&("010000".to_owned() + &first.repeat(macroblocks) + tail)));
+        v
+    }
+
+    #[test]
+    fn cut_off_slice_leaves_the_next_picture_whole() {
+        let mut head = vec![0, 0, 1, 0xB3, 2, 0, 32, 0x13, 0xFF, 0xFF, 0xE0, 0x00];
+        let gop = [0, 0, 1, 0xB8, 0x00, 0x08, 0x00, 0x00];
+        head.extend(gop);
+        let mut clean = head.clone();
+        clean.extend(intra_picture(4, ""));
+        clean.extend([0, 0, 1, 0xB7]);
+        let mut cut = head;
+        cut.extend(intra_picture(1, "1111101111110000001")); // ends inside an escape code
+        cut.extend(gop);
+        cut.extend(intra_picture(4, ""));
+        cut.extend([0, 0, 1, 0xB7]);
+
+        let last = |es: Vec<u8>| {
+            let mut v = Video::new(es);
+            let mut shown = Vec::new();
+            while let Some(i) = v.decode() {
+                shown.push(v.frame(i).y.data.clone());
+            }
+            (shown.len(), shown.pop().unwrap())
+        };
+        let (one, whole) = last(clean);
+        let (two, after_cut) = last(cut);
+        assert_eq!((one, two), (1, 2));
+        assert!(whole[0] > 128 && whole == after_cut);
     }
 }
 
