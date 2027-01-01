@@ -2261,7 +2261,7 @@ fn a_fresh_time_slice_and_a_music_sector_move_the_window_of_a_held_wake() {
         k.in_tick(&h)
     };
     assert_eq!([held(230, 2, None), held(90, 2, None), held(230, 1, None), held(90, 1, None)], [true, false, false, true]);
-    assert_eq!([held(1035, 2, None), held(1035, 2, Some(139)), held(435, 2, Some(54)), held(205, 2, Some(103))], [false, true, true, false]);
+    assert_eq!([held(1035, 2, None), held(1035, 2, Some(139)), held(435, 2, Some(64)), held(205, 2, Some(103))], [false, true, true, false]);
 }
 
 #[test]

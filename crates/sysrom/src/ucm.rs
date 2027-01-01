@@ -528,7 +528,7 @@ impl Kernel {
         };
         let Some(sector) = self.music_lines(h, self.video_at).map(|s| s as i64 * 10) else { return (from..to).contains(&since) };
         // A Red Book sector's interrupt just before the tick puts the tick off until it ends, one right after the tick's start keeps the tick from ending
-        let (own, first, last) = if h.mono4() { (1200, 20, 170) } else { (1150, -120, 10) };
+        let (own, first, last) = if h.mono4() { (1200, 20, 170) } else { (1150, -220, -145) };
         if sector < own && (first..last).contains(&(since - sector)) {
             return true;
         }
