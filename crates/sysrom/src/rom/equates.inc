@@ -11,6 +11,8 @@ F_RTE     equ $1E
 F_Link    equ $00
 F_UnLink  equ $02
 F_DatMod  equ $25
+F_SRqMem  equ $28
+F_SRtMem  equ $29
 F_IRQ     equ $2A
 I_Open    equ $84
 I_Read    equ $89
@@ -27,6 +29,7 @@ E_UNID    equ $604
 E_NOPLAY  equ $609
 E_ABORT   equ $60A
 M_EXEC    equ $30
+M_TYP     equ 75
 PD_PD     equ 0
 PD_DEV    equ 4
 PD_COUNT  equ 26
@@ -51,15 +54,15 @@ X_OPEN    equ $7F01
 X_CLOSE   equ $7F02
 * lines the original's programs and opens take longer than ours (call logs of both boards), and turns of an empty loop in a line
 PERLINE   equ 43
-W_CONFIG  equ 4472-IMPEG*199
-W_CHECK   equ 765-IMPEG*17
+W_CONFIG  equ 4904-IMPEG*512
+W_CHECK   equ 765-IMPEG*14
 * so much less on a player with 262 lines
 W_NTSC    equ 12
-W_VIDEO   equ 409-IMPEG*13
+W_VIDEO   equ 379-IMPEG*13
 * the path that is opened first takes longer: the original makes a data module for both then
-W_FIRST   equ -113+IMPEG*16
-W_AUDIO   equ 121-IMPEG*4
-W_CLOSE   equ 45
+W_FIRST   equ -87+IMPEG*16
+W_AUDIO   equ 94-IMPEG*2
+W_CLOSE   equ 25
 W_PLAY    equ 8
 W_SHOW    equ 14
 W_PAUSE   equ 9

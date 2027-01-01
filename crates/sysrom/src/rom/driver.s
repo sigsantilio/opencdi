@@ -104,6 +104,7 @@ H_CLKON   equ 8
 H_HAVEPT  equ 9
 H_DRAIN   equ 10
 * 11 of the first record is S_MADE
+* the map descriptor table, in memory of its own while the device is in use
 H_TAB     equ 12
 H_OTHER   equ 16
 H_OWN     equ 20
@@ -126,7 +127,10 @@ H_NEXT    equ 76
 * a requested picture is not shown yet; clock at the last shown picture
 H_BUSY    equ 80
 H_SEEN    equ 82
-HALF      equ 86
+* open paths of this device; the block that stands in for its own storage
+H_USES    equ 86
+H_ROOM    equ 88
+HALF      equ 92
 
 S_VID     equ $30
 S_AUD     equ S_VID+HALF
@@ -136,10 +140,8 @@ S_HOLD    equ S_PLACE+2
 S_SIX     equ S_PLACE+6
 * the last play was aborted
 S_STOP    equ S_PLACE+7
-S_VTAB    equ S_PLACE+8
-S_ATAB    equ S_VTAB+MD_HEAD+16*64
 * lines and pixels of the window last placed, as the chip takes them
-S_SIZE    equ S_ATAB+MD_HEAD+16*32
+S_SIZE    equ S_PLACE+8
 * the sound rests with the pictures, so an empty sound decoder is no event: bit 0 a pause, bit 7 a speed without sound
 S_QUIET   equ S_SIZE+4
 * the process that waits for the next picture
@@ -149,7 +151,15 @@ S_TIMED   equ S_SIZE+5
 * the made data module and the linked filler
 S_SYNC    equ S_SIZE+8
 S_PART    equ S_SIZE+12
-STATIC    equ S_SIZE+16
+* the half whose device came first and so has the kernel's storage; for pictures the made module holds the rest of it
+S_HOME    equ S_SIZE+16
+* the original's sizes (seen in call logs), so that a title's own memory lands at the same place
+STATIC    equ $1B4
+ROOM_A    equ $1C0
+ROOM_V    equ $1E0
+REST      equ ROOM_V-ROOM_A
+TAB_V     equ MD_HEAD+16*64
+TAB_A     equ MD_HEAD+16*32
 
 entries   dc.w init,noio,noio,getstat,setstat,term,0
 
@@ -165,21 +175,16 @@ init      movem.l d2-d3/d7/a3-a4,-(sp)
           move.l a4,H_OTHER(a3)
           move.l a3,H_OTHER(a4)
           move.w #1,H_AUD(a4)
-          lea S_VTAB(a2),a0
-          move.l a0,H_TAB(a3)
-          move.l #MD_HEAD+16*64,MD_ALLOC(a0)
-          lea S_ATAB(a2),a0
-          move.l a0,H_TAB(a4)
-          move.l #MD_HEAD+16*32,MD_ALLOC(a0)
-          bsr blank
-          movea.l a4,a3
-          bsr blank
-          lea irq(pc),a0
+          move.l a4,S_HOME(a2)
+          tst.b M_TYP(a1)
+          bne.s .irqs
+          move.l a3,S_HOME(a2)
+.irqs     lea irq(pc),a0
           move.w #VEC_V,d0
           moveq #$40,d1
           movea.l #FMV,a3
           os9 F_IRQ
-          bcs.s .out
+          bcs .out
           lea irq(pc),a0
           move.w #VEC_A,d0
           moveq #$40,d1
@@ -204,7 +209,11 @@ modules   movem.l d0/a0-a3,-(sp)
           movea.l a2,a3
           lea syncname(pc),a0
           moveq #$20,d0
-          move.w #$A000,d1
+          lea S_AUD(a3),a1
+          cmpa.l S_HOME(a3),a1
+          beq.s .size
+          moveq #$20+REST,d0
+.size     move.w #$A000,d1
           moveq #$3F,d2
           os9 F_DatMod
           bcs.s .part
@@ -227,14 +236,6 @@ ticking   move.w #$011F,A_IER
           beq.s .out
           move.w #$091F,A_IER
 .out      rts
-
-* no map in use yet
-blank     movea.l H_TAB(a3),a0
-          lea MD_PATHS(a0),a0
-          moveq #15,d0
-.one      move.w #$FFFF,(a0)+
-          dbra d0,.one
-          bra notefree
 
 term      movem.l a3,-(sp)
           move.w #0,V_IER
@@ -324,7 +325,60 @@ sets      dc.w abort-entries,bcolor-entries,chspeed-entries,closemap-entries,con
           dc.w play-entries,release-entries,trigger-entries
 
 openpath  clr.w PD_Signal(a1)
+          tst.w H_USES(a3)
+          bne.s .more
+          movea.l a2,a4
+          cmpa.l S_HOME(a4),a3
+          beq.s .table
+          bsr.s roomsize
+          os9 F_SRqMem
+          bcs.s .out
+          move.l a2,H_ROOM(a3)
+.table    bsr.s tabsize
+          os9 F_SRqMem
+          bcs.s .full
+          move.l a2,H_TAB(a3)
+          movea.l a2,a0
+          moveq #MD_HEAD-57,d0
+.clear    clr.w (a0)+
+          dbra d0,.clear
+          bsr.s tabsize
+          move.l d0,MD_ALLOC(a2)
+          lea MD_PATHS(a2),a0
+          moveq #15,d0
+.one      move.w #$FFFF,(a0)+
+          dbra d0,.one
+          bsr notefree
+          movea.l a4,a2
+          moveq #0,d1
+.more     addq.w #1,H_USES(a3)
           rts
+.full     move.w d1,-(sp)
+          bsr.s noroom
+          move.w (sp)+,d1
+.out      movea.l a4,a2
+          rts
+
+roomsize  move.l #ROOM_V,d0
+          tst.w H_AUD(a3)
+          beq.s .out
+          move.w #ROOM_A,d0
+.out      rts
+
+tabsize   move.l #TAB_V,d0
+          tst.w H_AUD(a3)
+          beq.s .out
+          move.w #TAB_A,d0
+.out      rts
+
+* gives back the block that stands in for the device's own storage
+noroom    move.l H_ROOM(a3),d0
+          beq.s .out
+          movea.l d0,a2
+          bsr.s roomsize
+          os9 F_SRtMem
+          clr.l H_ROOM(a3)
+.out      rts
 
 * the last use of a path ends its play, frees its maps and gives the decoder back
 closepath tst.b H_PLAY(a3)
@@ -342,16 +396,29 @@ closepath tst.b H_PLAY(a3)
           move.w #$FFFF,-2(a0)
 .next     dbra d0,.one
           bsr notefree
+* the last close of both devices takes long enough by itself
+          movea.l H_OTHER(a3),a0
+          tst.w H_USES(a0)
+          beq.s .quick
           moveq #W_CLOSE,d0
           bsr linger
-          cmpa.l H_OWN(a3),a1
+.quick    cmpa.l H_OWN(a3),a1
           bne.s .out
           clr.l H_OWN(a3)
           clr.b H_ON(a3)
           tst.w H_AUD(a3)
           bne.s .out
           bsr place
-.out      moveq #0,d1
+.out      subq.w #1,H_USES(a3)
+          bne.s .kept
+          movea.l a2,a4
+          movea.l H_TAB(a3),a2
+          bsr tabsize
+          os9 F_SRtMem
+          clr.l H_TAB(a3)
+          bsr noroom
+          movea.l a4,a2
+.kept     moveq #0,d1
           rts
 
 * the map the title names in d2: a0 its descriptor, d7 its number; an unknown one ends the call

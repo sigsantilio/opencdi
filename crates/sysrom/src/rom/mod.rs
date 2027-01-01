@@ -13,11 +13,13 @@ const DEVICE_LINES_490: &str = "90:/mv:RV=\"CTP3\":\r91:/ma:RV=\"CTP3\":\r30:RAM
 const PORT: u32 = 0xE0_4000;
 // An empty data module: the kernel looks through unused space more slowly than through a module, so this gives the original's start-up time (call logs of both boards)
 // The modules end here, whatever the size of the driver
-const FILL_TO: usize = 151_006;
+const FILL_TO: usize = 154_000;
 const FILL_TO_490: usize = 148_428;
 // The filler comes in this many modules, for as many entries in the module directory as with the original: a 220 with 80 has to enlarge the directory in a title's first load (85 in use on the 220, 77 on the 490)
-const FILLERS: usize = 5;
-const FILLERS_490: usize = 7;
+const FILLERS: usize = 6;
+const FILLERS_490: usize = 8;
+// Entries of the 490's start program that only take the kernel's time: that player looks for a module this ROM does not have, and the search ends sooner than finding it
+const IDLE_REFS: usize = 80;
 // Star Trek II (a Video CD) links a program of this name to learn whether the cartridge knows Video CDs, and places its film by the answer; run, it ends at once
 const VIDEO_CD: &str = "start     moveq #0,d1\n          os9 F_Exit\n";
 // OS-9 Technical Manual: M$Opt
@@ -58,12 +60,18 @@ fn code(name: &str, kind: u16, source: &str, impeg: bool) -> Result<Vec<u8>, Str
     Ok(module(name, kind, 0xA001, 0x40, &[(0x30, &at.to_be_bytes()), (0x38, &storage.to_be_bytes())], &body))
 }
 
-// A program with empty tables of initialised data (the kernel refuses one 8-byte block for both) and 1 KB for its stack (OS-9 Technical Manual, program modules).
+// A program with empty tables of initialised data (the kernel refuses one 8-byte block for both) and 1 KB for its stack unless it is the first (OS-9 Technical Manual, program modules).
 fn program(name: &str, source: &str, impeg: bool, attr: u16) -> Result<Vec<u8>, String> {
     let at = body_at(name, 0x48);
-    let (body, _) = asm68::assemble(&format!("{EQUATES}\n{source}"), at + 24, &[("IMPEG", impeg as i64)]).map_err(|e| format!("{name}: {e}"))?;
-    let body = [&[0u8; 24][..], &body].concat();
-    let (entry, data, refs, stack) = ((at + 24).to_be_bytes(), at.to_be_bytes(), (at + 8).to_be_bytes(), 0x400u32.to_be_bytes());
+    let first = name == "sysgo";
+    let idle = if first && impeg { IDLE_REFS } else { 0 };
+    let refs = [&[0; 10][..], &(idle as u16).to_be_bytes(), &vec![0; 2 * idle + 12]].concat();
+    let code = at + refs.len() as u32;
+    let (body, _) = asm68::assemble(&format!("{EQUATES}\n{source}"), code, &[("IMPEG", impeg as i64)]).map_err(|e| format!("{name}: {e}"))?;
+    let body = [&refs[..], &body].concat();
+    // As little memory as the player's own first program, so that a title's memory lies at the same addresses
+    let size = if first { 0x40u32 } else { 0x400 };
+    let (entry, data, refs, stack) = (code.to_be_bytes(), at.to_be_bytes(), (at + 8).to_be_bytes(), size.to_be_bytes());
     Ok(module(name, 0x0101, attr, 0x48, &[(0x30, &entry), (0x38, &stack), (0x3C, &stack), (0x40, &data), (0x44, &refs)], &body))
 }
 
@@ -120,7 +128,7 @@ mod tests {
                 at += size;
             }
             assert_eq!(names[..7], ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg", "vcd"]);
-            assert_eq!(names.len(), if impeg { 14 } else { 12 });
+            assert_eq!(names.len(), if impeg { 15 } else { 13 });
             assert!(at.abs_diff(if impeg { FILL_TO_490 } else { FILL_TO }) < 32);
             assert_eq!(rom.len(), SIZE);
         }
