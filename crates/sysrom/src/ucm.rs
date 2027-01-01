@@ -128,7 +128,8 @@ pub struct Ucm {
     pub gc: Gc,
     pub fcts: Vec<Fct>,
     pub lcts: Vec<Lct>,
-    pub next_fct: u16,
+    // the two field table numbers of the driver's own programs, (0, 0) before the first show call
+    pub own_fct: (u16, u16),
     pub ssig: Option<(u16, u16, u32)>,
     pub sig_due: Vec<(u64, u16, u16)>,
     pub pt_sig: Option<(u16, u16)>,
@@ -206,6 +207,15 @@ pub fn init_display(h: &mut dyn Host) {
 }
 
 impl Kernel {
+    // The lowest free field table number other than `not`; 1 and 2 are the system's, a title's first one is 3. None left: the driver's own are given back.
+    fn free_fct(&mut self, not: u16) -> u16 {
+        if self.ucm.fcts.is_empty() {
+            self.ucm.own_fct = (0, 0);
+        }
+        let own = self.ucm.own_fct;
+        (3..).find(|&n| n != not && n != own.0 && n != own.1 && self.ucm.fcts.iter().all(|f| f.id != n)).unwrap()
+    }
+
     fn fct_idx(&self, id: u32) -> Option<usize> {
         self.ucm.fcts.iter().position(|f| f.id as u32 == (id & 0xFFFF))
     }
@@ -716,11 +726,7 @@ impl Kernel {
                 for i in 0..bytes / 4 {
                     h.write_u32(addr + i * 4, NOP);
                 }
-                if self.ucm.next_fct == 0 {
-                    self.ucm.next_fct = 3;
-                }
-                let id = self.ucm.next_fct;
-                self.ucm.next_fct += 1;
+                let id = self.free_fct(0);
                 self.log(&format!("f={} CrFCT id {id} plane {plane} at {addr:06X} len {len}", h.field() + 1));
                 // A field table without a linked line table runs a line program that only reloads itself
                 let f = Fct { id, plane, addr, len, lct: None, vsr: None, bytes, run: (0, 0) };
@@ -869,6 +875,11 @@ impl Kernel {
                 let shown = |(plane, id): (u8, u32)| if id == 0 { self.ucm.fcts.iter().all(|f| f.plane != plane || f.run.0 == 0) } else { self.fct_idx(id).is_some_and(|i| self.ucm.fcts[i].run.0 != 0) };
                 if [(0, r.d[3]), (1, r.d[4])].into_iter().all(shown) {
                     return Out::Done;
+                }
+                // The first show call takes two field table numbers: after 3, 4 and 5 the next one is 8, after 3 and 4 it is 7
+                if self.ucm.own_fct.0 == 0 {
+                    let first = self.free_fct(0);
+                    self.ucm.own_fct = (first, self.free_fct(first));
                 }
                 // The call gives back the tables it replaces before it returns, line 55 instead of 36 for two, 50 with a cartridge
                 let replaced = self.ucm.fcts.iter().filter(|f| f.run.0 != 0).count().min(2) as u32;
