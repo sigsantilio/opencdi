@@ -1221,6 +1221,10 @@ chspeed   tst.b H_PLAY(a3)
           move.l d2,MD_SPEED(a0)
           clr.b S_HOLDON(a2)
           clr.w H_BUSY(a3)
+* the clock of a sound that was dropped meanwhile says nothing about the new place
+          bsr synced
+          beq jump
+          clr.b S_AUD+H_CLKON(a2)
           bra jump
 .take     tst.l d2
           beq.s .normal
