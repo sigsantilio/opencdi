@@ -121,6 +121,9 @@ impl Pointer for SysHost<'_> {
         let s = &self.bus.slave;
         (s.device_mouse_x, s.device_mouse_y, s.input_mouse_btn)
     }
+    fn pointer_push(&mut self) -> (i32, i32) {
+        self.bus.mono4.as_deref_mut().map_or((0, 0), |m| std::mem::take(&mut m.ikat.pushed))
+    }
     fn set_pointer(&mut self, x: i32, y: i32) {
         let s = &mut self.bus.slave;
         s.device_mouse_x = x.clamp(0, 767);

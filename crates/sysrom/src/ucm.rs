@@ -134,6 +134,8 @@ pub struct Ucm {
     pub sig_due: Vec<(u64, u16, u16)>,
     pub pt_sig: Option<(u16, u16)>,
     pub pt_last: (i32, i32, u8),
+    // 490: the position last reported by the input, and the driver's own
+    pub pt_490: Option<((i32, i32), (i32, i32))>,
     // PT_Org's origin, which reads and set positions count from
     pub pt_org: (i32, i32),
     pub maps: Vec<SoundMap>,
@@ -539,8 +541,24 @@ impl Kernel {
         }
     }
 
-    pub fn field_start(&mut self, h: &mut dyn Host) {
+    // observed (46 positions in seven logs of the 490, with and without a cartridge): a move of up to 127 both ways, or a button alone, counts from the driver's own position, which the title may have set; a longer one comes as a place from 0 to 1023, rounded down
+    fn track_pointer(&mut self, h: &mut dyn Host) -> (i32, i32, u8) {
         let (x, y, b) = h.pointer();
+        if !h.mono4() {
+            return (x, y, b);
+        }
+        let push = h.pointer_push();
+        let own = match self.ucm.pt_490 {
+            Some((seen, own)) if (x - seen.0).abs() <= 127 && (y - seen.1).abs() <= 127 => (own.0 + x - seen.0, own.1 + y - seen.1),
+            _ => (x * 1023 / 767 * 767 / 1023, y * 1023 / 559 * 559 / 1023),
+        };
+        let own = ((own.0 + push.0).clamp(0, 767), (own.1 + push.1).clamp(0, 559));
+        self.ucm.pt_490 = Some(((x, y), own));
+        (own.0, own.1, b)
+    }
+
+    pub fn field_start(&mut self, h: &mut dyn Host) {
+        let (x, y, b) = self.track_pointer(h);
         let s = (x, y, buttons(b));
         if s != self.ucm.pt_last {
             if let Some((pid, sig)) = self.ucm.pt_sig.take() {
@@ -671,17 +689,17 @@ impl Kernel {
         h.set_cursor(position, control, &pattern);
     }
 
-    // An NTSC player scales the device's 560 lines to the screen's 480, rounded; origin -40 from the shell adds 40 lines to that
+    // An NTSC player scales the device's 560 lines to the screen's 480 with a factor a little below 6/7, rounded; origin -40 from the shell adds 40 lines to that
     fn screen_y(h: &dyn Host, y: i32) -> i32 {
-        if h.pal() { y } else { (y * 480 + 280).div_euclid(560) }
+        if h.pal() { y } else { (y * 7019 + 4096) >> 13 }
     }
 
     fn device_y(h: &dyn Host, y: i32) -> i32 {
-        if h.pal() { y } else { (y * 560 + 240).div_euclid(480) }
+        if h.pal() { y } else { (y * 8192 + 3509).div_euclid(7019) }
     }
 
     pub fn ss_pt(&mut self, h: &mut dyn Host, ci: usize, sub: u16, r: &mut Regs, set: bool) -> Out {
-        let (x, y, b) = h.pointer();
+        let (x, y, b) = self.track_pointer(h);
         let cur = (x, y, buttons(b));
         match (set, sub) {
             (false, 0) => {
@@ -701,9 +719,13 @@ impl Kernel {
             (true, 3) => {
                 // The next read returns the set position
                 let y = Self::device_y(h, r.d[3] as i16 as i32 + self.ucm.pt_org.1);
-                h.set_pointer((r.d[3] >> 16) as i16 as i32 + self.ucm.pt_org.0, y);
+                let x = (r.d[3] >> 16) as i16 as i32 + self.ucm.pt_org.0;
+                match &mut self.ucm.pt_490 {
+                    Some((_, own)) => *own = (x, y),
+                    None => h.set_pointer(x, y),
+                }
                 // A title that sets the position itself gets no pointer signal for it
-                let (x, y, _) = h.pointer();
+                let (x, y, _) = self.track_pointer(h);
                 (self.ucm.pt_last.0, self.ucm.pt_last.1) = (x, y);
                 Out::Done
             }

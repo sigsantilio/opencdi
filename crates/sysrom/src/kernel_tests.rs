@@ -1852,6 +1852,35 @@ fn a_title_that_sets_the_pointer_position_gets_no_signal_for_it() {
 }
 
 #[test]
+fn the_490_counts_short_pointer_moves_from_the_position_the_title_set() {
+    let (mut h, mut k) = started();
+    let ci = k.cur.unwrap();
+    let read = |h: &mut TestHost, k: &mut Kernel| {
+        let mut r = Regs::default();
+        r.d[1] = 0x59;
+        k.ss_pt(h, ci, 0, &mut r, false);
+        (r.d[1] >> 16, r.d[1] & 0xFFFF)
+    };
+    h.set_pointer(580, 143);
+    assert_eq!(read(&mut h, &mut k), (580, 143));
+    h.bus.mono4 = true;
+    h.set_pointer(384, 280);
+    assert_eq!(read(&mut h, &mut k), (383, 279));
+    h.set_pointer(580, 143);
+    assert_eq!(read(&mut h, &mut k), (579, 142));
+    let mut r = Regs::default();
+    (r.d[1], r.d[3]) = (0x59, 0x012C_00C8);
+    k.ss_pt(&mut h, ci, 3, &mut r, true);
+    assert_eq!(read(&mut h, &mut k), (300, 200));
+    h.set_pointer(606, 149);
+    assert_eq!(read(&mut h, &mut k), (326, 206));
+    h.set_pointer(767, 559);
+    assert_eq!(read(&mut h, &mut k), (767, 559));
+    h.set_pointer(766, 558);
+    assert_eq!(read(&mut h, &mut k), (766, 558));
+}
+
+#[test]
 fn a_signal_puts_the_interrupted_registers_on_the_title_stack() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);

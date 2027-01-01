@@ -94,6 +94,8 @@ pub trait Audio {
 pub trait Pointer {
     // Absolute position (h 0..767, v 0..559) and button bits (bit 0 button 1, bit 1 button 2).
     fn pointer(&mut self) -> (i32, i32, u8);
+    // Movement since the last call that the position above could not follow because it was at its edge (490 only).
+    fn pointer_push(&mut self) -> (i32, i32) { (0, 0) }
     // The title moves the pointer (SS_PT set position); later reads continue from there.
     fn set_pointer(&mut self, x: i32, y: i32);
     // Graphics cursor registers of the display chip: position word, control word, 16 pattern rows.
