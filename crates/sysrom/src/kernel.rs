@@ -2169,7 +2169,8 @@ impl Kernel {
         }
         if n == 1 {
             // Half a line of it is in part_line_tenths
-            self.extra_lines += if r.sup || self.cart.is_some() { 8 } else { 7 };
+            // A sleep of 1/256 s takes a line more than one of a tick
+            self.extra_lines += if r.sup || self.cart.is_some() || r.d[0] != 1 { 8 } else { 7 };
             r.d[0] = 0;
             return Out::Done;
         }
