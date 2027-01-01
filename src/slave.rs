@@ -66,7 +66,7 @@ pub struct SlaveHle {
     // Reply interrupt raised at the next scanline tick, so it never lands inside the command write sequence.
     pub irq_deferred: bool,
     pub has_disc: bool,
-    pub is_bridge: bool,
+    pub disc_kind: u8, // Ready status: 1 music, 2 CD-i, 4 bridge disc
     pub disc_state: u8,
     pub disc_timer: u32,
     pub xbus_interrupt_enable: bool,
@@ -97,7 +97,7 @@ impl SlaveHle {
             irq_pending: false,
             irq_deferred: false,
             has_disc: false,
-            is_bridge: false,
+            disc_kind: 0x02,
             disc_state: 0x00,
             disc_timer: 0,
             xbus_interrupt_enable: false,
@@ -126,22 +126,22 @@ impl SlaveHle {
         self.disc_state = if self.has_disc { 0x41 } else { 0x00 };
     }
 
-    pub fn set_disc_inserted(&mut self, inserted: bool, is_bridge: bool) {
+    pub fn set_disc_inserted(&mut self, inserted: bool, disc_kind: u8) {
         self.has_disc = inserted;
-        self.is_bridge = is_bridge;
+        self.disc_kind = disc_kind;
         self.disc_timer = 0;
         self.disc_state = if inserted { 0x41 } else { 0x00 };
         let disc_byte = self.disc_state;
-        info!("Slave: set_disc_inserted({}, is_bridge={}) -> state 0x{:02X}, pushing to Ch3 with IRQ2", inserted, is_bridge, disc_byte);
+        info!("Slave: set_disc_inserted({}, kind={}) -> state 0x{:02X}, pushing to Ch3 with IRQ2", inserted, disc_kind, disc_byte);
         self.prepare_readback(3, &[0xB0, 0x00, disc_byte, 0x15], 0xB0, true);
     }
 
-    pub fn notify_disc_swapped(&mut self, is_bridge: bool) {
+    pub fn notify_disc_swapped(&mut self, disc_kind: u8) {
         self.has_disc = true;
-        self.is_bridge = is_bridge;
+        self.disc_kind = disc_kind;
         self.disc_timer = 0;
         self.disc_state = 0x41;
-        info!("Slave: notify_disc_swapped (is_bridge={}) -> sending tray open (0x00) then spinup (0x41 -> ready)", is_bridge);
+        info!("Slave: notify_disc_swapped (kind={}) -> sending tray open (0x00) then spinup (0x41 -> ready)", disc_kind);
         self.prepare_readback(3, &[0xB0, 0x00, 0x00, 0x15], 0xB0, true);
     }
 
@@ -153,8 +153,8 @@ impl SlaveHle {
         if self.has_disc && self.disc_state == 0x41 {
             self.disc_timer += cycles;
             if self.disc_timer >= 4_500_000 {
-                // Bridge discs report 0x04, which starts the cartridge's Video CD check. All others report 0x02: a CD-i disc may list only audio tracks.
-                self.disc_state = if self.is_bridge { 0x04 } else { 0x02 };
+                // Kind 4 starts the cartridge's Video CD check, kind 1 the shell's music player.
+                self.disc_state = self.disc_kind;
                 let state = self.disc_state;
                 info!("Slave: disc TOC ready (0x41 -> 0x{:02X}) -> pushing status packet to Ch3 with IRQ2", state);
                 self.prepare_readback(3, &[0xB0, 0x00, state, 0x15], 0xB0, true);
@@ -504,7 +504,7 @@ opencdi::impl_state!(SlaveChannel {
 opencdi::impl_state!(SlaveHle {
     channels, attenuation, device_mouse_x, device_mouse_y, device_mouse_updated, mouse_btn, center_x, center_y,
     input_mouse_x, input_mouse_y, input_mouse_btn,
-    irq_pending, irq_deferred, has_disc, is_bridge, disc_state, disc_timer, xbus_interrupt_enable, video_mode, stream_counter, reset_request,
+    irq_pending, irq_deferred, has_disc, disc_kind, disc_state, disc_timer, xbus_interrupt_enable, video_mode, stream_counter, reset_request,
 } skip {
     debug_log,
 });
@@ -514,10 +514,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disc_ready_status_tells_bridge_discs_apart() {
-        for (is_bridge, ready) in [(true, 0x04), (false, 0x02)] {
+    fn disc_ready_status_carries_the_disc_kind() {
+        for ready in [0x01, 0x02, 0x04] {
             let mut s = SlaveHle::new();
-            s.set_disc_inserted(true, is_bridge);
+            s.set_disc_inserted(true, ready);
             s.tick(4_500_000);
             assert_eq!(s.disc_state, ready);
             assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, ready, 0x15]);

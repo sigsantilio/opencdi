@@ -1835,7 +1835,7 @@ impl App {
                 }
                 GuiAction::EjectDisc => {
                     info!("Ejecting disc from CD-i drive");
-                    self.m.bus.slave.set_disc_inserted(false, false);
+                    self.m.bus.slave.set_disc_inserted(false, 0x02);
                     self.m.bus.cdrom = None;
                     self.disc_launched = false;
                     self.shell_ready_count = 0;

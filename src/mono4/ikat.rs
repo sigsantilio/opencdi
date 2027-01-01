@@ -34,7 +34,7 @@ pub struct Ikat {
     pub keyboard_enabled: bool, // port C 80: key events on port C (not modelled yet)
     pub pal: bool, // video standard reported by the identification reply; set by the bus before each write
     pub disc_present: bool,
-    pub bridge: bool, // CD-i Bridge disc (Video CD, Photo CD)
+    pub disc_kind: u8, // 1 music, 2 CD-i, 4 bridge disc (Video CD, Photo CD)
     pub door_open: bool, // set by port D A6, cleared by A7; not saved
     pub drive_busy: bool, // drive seeking or reading; set by the bus before each write
     pub drive_event: Option<DriveEvent>,
@@ -55,7 +55,7 @@ impl Default for Ikat {
             keyboard_enabled: false,
             pal: true,
             disc_present: false,
-            bridge: false,
+            disc_kind: 0x02,
             door_open: false,
             drive_busy: false,
             drive_event: None,
@@ -81,24 +81,24 @@ fn hex(b: &[u8]) -> String {
 
 impl Ikat {
     pub fn reset(&mut self) {
-        let (pal, trace, disc_present, bridge, pointer) = (self.pal, self.trace, self.disc_present, self.bridge, self.pointer);
+        let (pal, trace, disc_present, disc_kind, pointer) = (self.pal, self.trace, self.disc_present, self.disc_kind, self.pointer);
         let loud = std::mem::take(&mut self.loud);
-        *self = Self { pal, trace, disc_present, bridge, pointer, loud, ..Self::default() };
+        *self = Self { pal, trace, disc_present, disc_kind, pointer, loud, ..Self::default() };
     }
 
     /// Disc inserted or removed.
-    pub fn set_disc_present(&mut self, present: bool, bridge: bool) {
-        (self.disc_present, self.bridge) = (present, bridge);
+    pub fn set_disc_present(&mut self, present: bool, disc_kind: u8) {
+        (self.disc_present, self.disc_kind) = (present, disc_kind);
     }
 
-    /// Drive status reply: 0 without a disc, else 0x210, or 0x20E right after a TOC request; bridge discs report 4 in the high byte.
+    /// Drive status reply: 0 without a disc, else 0x210, or 0x20E right after a TOC request; the high byte is the disc kind.
     pub fn drive_report(&mut self) {
         // Door open: status word 0x0200 (nonzero high byte, no drive state).
         if self.door_open {
             return self.respond(3, &[0xB0, 0x00, 0x02, 0x00]);
         }
         // After a table of contents request the reply carries the transition-end code 0x0E.
-        let kind = if self.bridge { 0x04 } else { 0x02 };
+        let kind = self.disc_kind;
         let st: [u8; 2] = match self.disc_present {
             false => [0x00, 0x00],
             true if std::mem::take(&mut self.toc_reply) => [kind, 0x0E],
@@ -386,7 +386,7 @@ impl Ikat {
 }
 
 opencdi::impl_state!(Port { cmd, reply, len } skip {});
-opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { bridge, door_open, drive_busy, drive_event, loud, trace, reported });
+opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { disc_kind, door_open, drive_busy, drive_event, loud, trace, reported });
 
 #[cfg(test)]
 mod tests {
@@ -400,7 +400,7 @@ mod tests {
         cmd(&mut k, 0xA6);
         assert_eq!(reply(&mut k), [0xB0, 0x00, 0x02, 0x00]);
         assert_eq!(k.drive_event, Some(DriveEvent::Stop));
-        k.set_disc_present(true, false);
+        k.set_disc_present(true, 0x02);
         cmd(&mut k, 0xA7);
         assert_eq!(reply(&mut k), [0xB0, 0x00, 0x02, 0x10]);
     }
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn drive_status_sequence_and_seek() {
         let mut k = Ikat::default();
-        k.set_disc_present(true, false);
+        k.set_disc_present(true, 0x02);
         let mut status = || {
             for b in [0xB0, 0, 0, 0] {
                 k.write(0x07, b, 0);
@@ -528,9 +528,9 @@ mod tests {
 
     #[test]
     fn bridge_discs_report_their_own_drive_state() {
-        for (bridge, kind) in [(false, 0x02), (true, 0x04)] {
+        for kind in [0x01, 0x02, 0x04] {
             let mut k = Ikat::default();
-            k.set_disc_present(true, bridge);
+            k.set_disc_present(true, kind);
             k.reset();
             k.drive_report();
             assert_eq!(k.ports[3].reply.iter().copied().collect::<Vec<u8>>(), [0xB0, 0x00, kind, 0x10]);

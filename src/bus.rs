@@ -135,7 +135,7 @@ impl CdiBus {
     pub fn reset_system(&mut self) {
         if let Some(m) = self.mono4.as_deref_mut() {
             m.reset();
-            m.ikat.set_disc_present(self.cdrom.is_some(), self.cdrom.as_ref().is_some_and(|c| c.disc_type == 0x20));
+            m.ikat.set_disc_present(self.cdrom.is_some(), self.cdrom.as_ref().map_or(0x02, CdRom::status_kind));
         }
         self.mcd212.reset();
         self.mcd212.plane_a[0..8].copy_from_slice(&self.rom[0..8]);
@@ -143,9 +143,9 @@ impl CdiBus {
         self.sys_ram.fill(0);
         self.dvc.reset();
         let has_disc = self.cdrom.is_some();
-        let is_bridge = self.cdrom.as_ref().is_some_and(|c| c.disc_type == 0x20);
+        let disc_kind = self.cdrom.as_ref().map_or(0x02, CdRom::status_kind);
         self.slave.reset();
-        self.slave.set_disc_inserted(has_disc, is_bridge);
+        self.slave.set_disc_inserted(has_disc, disc_kind);
         self.scc_timer = SccTimer::new();
         self.dma = SccDma::new();
         self.scc_uart_cmd = 0;
@@ -289,25 +289,25 @@ impl CdiBus {
 
     pub fn load_cdrom<P: AsRef<Path>>(&mut self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let cd = CdRom::open(path)?;
-        let is_bridge = cd.disc_type == 0x20;
+        let disc_kind = cd.status_kind();
         self.cdrom = Some(cd);
-        self.slave.set_disc_inserted(true, is_bridge);
+        self.slave.set_disc_inserted(true, disc_kind);
         if let Some(m) = self.mono4.as_deref_mut() {
-            m.ikat.set_disc_present(true, is_bridge);
+            m.ikat.set_disc_present(true, disc_kind);
         }
         Ok(())
     }
 
     pub fn change_disc<P: AsRef<Path>>(&mut self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let cd = CdRom::open(path)?;
-        let is_bridge = cd.disc_type == 0x20;
+        let disc_kind = cd.status_kind();
         self.cdrom = Some(cd);
         self.cdic.curr_lba = 0;
         self.cdic.command = 0;
         self.cdic.disc_command = 0;
-        self.slave.notify_disc_swapped(is_bridge);
+        self.slave.notify_disc_swapped(disc_kind);
         if let Some(m) = self.mono4.as_deref_mut() {
-            m.ikat.set_disc_present(true, is_bridge);
+            m.ikat.set_disc_present(true, disc_kind);
             (m.ciap.drive_active, m.ciap.byteswap) = (false, false);
         }
         Ok(())
