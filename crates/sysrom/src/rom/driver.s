@@ -43,7 +43,8 @@ A_STOP    equ 1
 A_ARM     equ 2
 * a timer interrupt each 10 ms during a play
 TICKS     equ 55
-PACKWORK  equ 430
+PACKWORK  equ 258
+PACKREST  equ 172
 TURNWORK  equ 257
 SINGLE    equ $7FFFFFFF
 SECV      equ 2324
@@ -102,6 +103,7 @@ H_START   equ 7
 H_CLKON   equ 8
 H_HAVEPT  equ 9
 H_DRAIN   equ 10
+* 11 of the first record is S_MADE
 H_TAB     equ 12
 H_OTHER   equ 16
 H_OWN     equ 20
@@ -142,7 +144,12 @@ S_SIZE    equ S_ATAB+MD_HEAD+16*32
 S_QUIET   equ S_SIZE+4
 * the process that waits for the next picture
 S_WAKE    equ S_SIZE+6
-STATIC    equ S_SIZE+8
+* the timer runs
+S_TIMED   equ S_SIZE+5
+* the made data module and the linked filler
+S_SYNC    equ S_SIZE+8
+S_PART    equ S_SIZE+12
+STATIC    equ S_SIZE+16
 
 entries   dc.w init,noio,noio,getstat,setstat,term,0
 
@@ -164,9 +171,9 @@ init      movem.l d2-d3/d7/a3-a4,-(sp)
           lea S_ATAB(a2),a0
           move.l a0,H_TAB(a4)
           move.l #MD_HEAD+16*32,MD_ALLOC(a0)
-          bsr.s blank
+          bsr blank
           movea.l a4,a3
-          bsr.s blank
+          bsr blank
           lea irq(pc),a0
           move.w #VEC_V,d0
           moveq #$40,d1
@@ -183,14 +190,43 @@ init      movem.l d2-d3/d7/a3-a4,-(sp)
           tst.b S_SIX(a2)
           bne.s .six
           move.w #VEC_A,A_IVEC
-          move.w #$011F,A_IER
-          bra.s .both
-.six      move.w #$091F,A_IER
-.both     move.w #0,V_TIMER
+.six      bsr.s ticking
+.both     move.w #A_STOP,A_CMD
+          move.w #0,V_TIMER
           move.w #$072F,V_IER
+          bsr.s modules
           moveq #0,d1
 .out      movem.l (sp)+,d2-d3/d7/a3-a4
           rts
+
+* makes the original's data module and holds a fifth module of the cartridge, so the module directory is walked as fast (call logs)
+modules   movem.l d0/a0-a3,-(sp)
+          movea.l a2,a3
+          lea syncname(pc),a0
+          moveq #$20,d0
+          move.w #$A000,d1
+          moveq #$3F,d2
+          os9 F_DatMod
+          bcs.s .part
+          move.l a2,S_SYNC(a3)
+.part     lea partname(pc),a0
+          moveq #0,d0
+          moveq #0,d1
+          os9 F_Link
+          bcs.s .out
+          move.l a2,S_PART(a3)
+.out      movem.l (sp)+,d0/a0-a3
+          rts
+syncname  dc.b "AVSYNC00",0
+partname  dc.b "ocfill1",0
+          even
+
+* lets the audio half's timer interrupt, which feeds both
+ticking   move.w #$011F,A_IER
+          tst.b S_SIX(a2)
+          beq.s .out
+          move.w #$091F,A_IER
+.out      rts
 
 * no map in use yet
 blank     movea.l H_TAB(a3),a0
@@ -209,9 +245,19 @@ term      movem.l a3,-(sp)
           move.w #VEC_A,d0
           suba.l a0,a0
           os9 F_IRQ
+          movea.l a2,a3
+          move.l S_SYNC(a3),d0
+          bsr.s .drop
+          move.l S_PART(a3),d0
+          bsr.s .drop
+          movea.l a3,a2
           movem.l (sp)+,a3
           moveq #0,d1
           rts
+.drop     beq.s .gone
+          movea.l d0,a2
+          os9 F_UnLink
+.gone     rts
 
 * d0 = function code; the routines leave their error in d1. d2 last code of the table, d3 first code of the audio half
 getstat   movem.l d2-d7/a1-a6,-(sp)
@@ -527,7 +573,8 @@ play      bsr getmap
           bsr endplay
           move.w (sp)+,d7
           bsr mapadr
-.begin    move.l a1,H_PD(a3)
+.begin    bsr ticking
+          move.l a1,H_PD(a3)
           move.l a1,H_OWN(a3)
           move.w d7,H_MAP(a3)
           move.w d7,H_LAST(a3)
@@ -573,18 +620,25 @@ play      bsr getmap
           move.w #$0F2F,V_IER
           move.w #C_STOP,V_CMD
           move.w MD_STREAM(a0),V_STREAM
-          move.w #TICKS,V_TIMER
           clr.b S_STOP(a2)
           bsr fit
           bsr place
           moveq #W_PLAY,d0
-          bra linger
-.sound    clr.b S_QUIET(a2)
-          move.w #TICKS,V_TIMER
+          bsr linger
+* a play of pictures starts the timer and a resting sound decoder anew, one of sound leaves them as they run (phase of the signals and sound events, call logs)
+          tst.b S_AUD+H_PLAY(a2)
+          bne.s .timer
           move.w #A_STOP,A_CMD
+.timer    move.w #TICKS,V_TIMER
+          st S_TIMED(a2)
+          moveq #0,d1
+          rts
+.sound    clr.b S_QUIET(a2)
           move.w MD_STREAM(a0),A_STREAM
           move.w #A_ARM,A_CMD
           bsr attenuate
+          tst.b S_TIMED(a2)
+          beq.s .timer
           moveq #0,d1
           rts
 
@@ -1206,7 +1260,7 @@ endplay   tst.b H_PLAY(a3)
 .over     or.w d3,(a0)
 .tell     tst.w d1
           beq.s .chip
-          bsr.s send
+          bsr send
 .chip     bsr.s nofeed
           tst.w H_AUD(a3)
           bne.s .sound
@@ -1219,12 +1273,17 @@ endplay   tst.b H_PLAY(a3)
           bra.s .out
 .sound    move.w #A_STOP,A_CMD
           bsr attenuate
-* no timer interrupts without a play
+* the timer counts on without a play, but does not interrupt
 .out      movea.l H_OTHER(a3),a0
           tst.b H_PLAY(a0)
-          bne.s .runs
-          move.w #0,V_TIMER
-.runs     movem.l (sp)+,d0-d4/d7/a0
+          bne.s .kept
+          move.w #$062F,V_IER
+          moveq #$1F,d0
+          tst.b S_SIX(a2)
+          beq.s .mask
+          move.w #$011F,d0
+.mask     move.w d0,A_IER
+.kept     movem.l (sp)+,d0-d4/d7/a0
 .none     rts
 
 nofeed    tst.w H_AUD(a3)
@@ -1667,10 +1726,14 @@ feed      tst.b H_PLAY(a3)
 .audio    move.w #C_DMA,A_CMD
           andi.w #$FFF6,H_STAT(a3)
           clr.b S_QUIET(a2)
-* as long as the original takes for a pack (Lost Eden's polling loop with both ROMs)
+* the signal goes in the middle of the time the original takes for a pack (Lost Eden's polling loop, phase of the signals in three games)
 .free     move.w #PACKWORK,d0
 .work     dbra d0,.work
-          move.l a5,d0
+          bsr.s .given
+          move.w #PACKREST,d0
+.rest     dbra d0,.rest
+          rts
+.given    move.l a5,d0
           beq.s .loop
 * the play buffer is free again and its signal goes
           bclr #0,(a5)

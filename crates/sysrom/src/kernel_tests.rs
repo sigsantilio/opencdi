@@ -2642,7 +2642,7 @@ ma        dc.b \"/ma\",0
     let (mut h, mut k) = boot_with(&code, &[]);
     h.bus.dvc = vec![0; 0x20_0000];
     h.bus.dvc[0x14_0000..0x18_0000].copy_from_slice(&crate::rom::build(false).unwrap());
-    assert_eq!(k.scan_cartridge(&mut h), 8);
+    assert_eq!(k.scan_cartridge(&mut h), 12);
     assert!(k.mem.alloc(0x90, 0x78000).is_some());
     h.write_u16(0x7000, 0);
     k.try_start(&mut h);

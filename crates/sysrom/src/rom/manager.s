@@ -17,9 +17,15 @@ open      movem.l d2/a1-a6,-(sp)
           tst.b PD_TYP(a1)
           beq.s .wait
           move.w #W_AUDIO,d0
-.wait     move.w #PERLINE,d1
+.wait     movea.l PD_DEV(a1),a0
+          movea.l V_STAT(a0),a0
+          tst.b S_MADE(a0)
+          bne.s .line
+          st S_MADE(a0)
+          addi.w #W_FIRST,d0
+.line     move.w #PERLINE,d1
 .one      dbra d1,.one
-          dbra d0,.wait
+          dbra d0,.line
           move.w #X_OPEN,d0
           bsr.s driver
 .out      movem.l (sp)+,d2/a1-a6

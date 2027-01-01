@@ -18,7 +18,7 @@ V_BORDER  equ $E04066
 start     lea signal(pc),a0
           os9 F_Icpt
           lea config(pc),a0
-          bsr.s run
+          bsr run
           move.w #W_CONFIG,d0
           bsr pause
           bsr picture
@@ -34,16 +34,37 @@ start     lea signal(pc),a0
           move.w d5,d0
           os9 I_Close
 .play     lea play(pc),a0
-          bsr.s run
-          bcs.s .fail
+          bsr run
+          bcs .fail
           tst.w d1
           beq.s .shell
-          move.w #W_CHECK,d0
+* the status file tells a 525-line player by LI="525"
+          move.w #W_CHECK,d6
+          lea status(pc),a0
+          moveq #1,d0
+          os9 I_Open
+          bcs.s .wait
+          move.w d0,d5
+          lea -128(sp),sp
+          movea.l sp,a0
+          moveq #124,d1
+          os9 I_Read
+          move.w d5,d0
+          os9 I_Close
+          moveq #120,d1
+.look     cmpi.b #$35,(a0)+
+          bne.s .next
+          cmpi.b #$32,(a0)
+          beq.s .short
+.next     dbra d1,.look
+          bra.s .wait
+.short    subi.w #W_NTSC,d6
+.wait     move.w d6,d0
           bsr pause
           lea launcher(pc),a0
           lea title(pc),a1
           moveq #3,d2
-          bsr.s regs
+          bsr regs
           os9 F_Chain
 .fail     os9 F_Exit
 
@@ -58,7 +79,7 @@ pause     move.w #PERLINE,d1
 * runs the program a0 to its end; d1 = its status
 run       lea plain(pc),a1
           moveq #1,d2
-          bsr.s regs
+          bsr regs
           os9 F_Fork
           bcs.s .out
           os9 F_Wait
@@ -109,6 +130,7 @@ picture   lea V_BORDER,a0
 .out      rts
 
 config    dc.b "config",0
+status    dc.b "/nvr/csd",0
 play      dc.b "play",0
 launcher  dc.b "launcher",0
 slave     dc.b "/slave",0

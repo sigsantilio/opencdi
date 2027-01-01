@@ -5,15 +5,18 @@ use crate::module::{be16, crc24, SYNC};
 // OpenCDI src/bios.rs: size of a cartridge ROM image
 pub const SIZE: usize = 256 * 1024;
 const EQUATES: &str = include_str!("equates.inc");
-// Green Book figures IX.4.13 and IX.5.7: the device status lines of both decoders
-const DEVICE_LINES: &str = "90:/mv:RV=\"CTP2\":\r91:/ma:\r30:RAM00:SZ#8:AT#150:\r";
+// Green Book figures IX.4.13 and IX.5.7: the device status lines of both decoders; a 220 with its cartridge lists two memory banks
+const DEVICE_LINES: &str = "90:/mv:RV=\"CTP2\":\r91:/ma:\r30:RAM00:SZ#8:AT#150:\r30:RAM01:CO#90:AT#700:\r";
 // The status lines a 490 has with its cartridge
 const DEVICE_LINES_490: &str = "90:/mv:RV=\"CTP3\":\r91:/ma:RV=\"CTP3\":\r30:RAM00:SZ#8:AT#150:\r30:RAM01:CO#90:AT#700:\r";
 // both halves share the driver's storage, which the kernel gives out per port address (OS-9 Technical Manual, pipe devices)
 const PORT: u32 = 0xE0_4000;
 // An empty data module: the kernel looks through unused space more slowly than through a module, so this gives the original's start-up time (call logs of both boards)
-const FILLER: usize = 140_920;
-const FILLER_490: usize = 133_660;
+const FILLER: usize = 144_100;
+const FILLER_490: usize = 141_510;
+// The filler comes in this many modules, for as many entries in the module directory as with the original: a 220 with 80 has to enlarge the directory in a title's first load (85 in use on the 220, 77 on the 490)
+const FILLERS: usize = 5;
+const FILLERS_490: usize = 7;
 // Star Trek II (a Video CD) links a program of this name to learn whether the cartridge knows Video CDs, and places its film by the answer; run, it ends at once
 const VIDEO_CD: &str = "start     moveq #0,d1\n          os9 F_Exit\n";
 // OS-9 Technical Manual: M$Opt
@@ -91,7 +94,8 @@ pub fn build(impeg: bool) -> Result<Vec<u8>, String> {
     rom.extend(code("ocfilm", 0x0D01, include_str!("manager.s"), impeg)?);
     rom.extend(code("ocmpeg", 0x0E01, include_str!("driver.s"), impeg)?);
     rom.extend(program("vcd", VIDEO_CD, impeg, 0x8000)?);
-    rom.extend(module("ocfill", 0x0400, 0x8001, 0x34, &[], &vec![0; if impeg { FILLER_490 } else { FILLER }]));
+    let (fill, parts) = if impeg { (FILLER_490, FILLERS_490) } else { (FILLER, FILLERS) };
+    (1..=parts).for_each(|i| rom.extend(module(&format!("ocfill{i}"), 0x0400, 0x8001, 0x34, &[], &vec![0; fill / parts - 64])));
     rom.resize(SIZE, 0xFF);
     Ok(rom)
 }
@@ -102,7 +106,7 @@ mod tests {
     use crate::module;
 
     #[test]
-    fn both_images_hold_eight_good_modules_back_to_back() {
+    fn both_images_hold_good_modules_back_to_back() {
         for impeg in [false, true] {
             let rom = build(impeg).unwrap_or_else(|e| panic!("{e}"));
             let (mut at, mut names) = (0, Vec::new());
@@ -113,7 +117,8 @@ mod tests {
                 names.push(module::parse(m, true).unwrap().name);
                 at += size;
             }
-            assert_eq!(names, ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg", "vcd", "ocfill"]);
+            assert_eq!(names[..7], ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg", "vcd"]);
+            assert_eq!(names.len(), if impeg { 14 } else { 12 });
             assert_eq!(rom.len(), SIZE);
         }
     }

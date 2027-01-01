@@ -8,9 +8,12 @@ F_Icpt    equ 9
 F_Sleep   equ $0A
 F_PrsNam  equ $10
 F_RTE     equ $1E
+F_Link    equ $00
+F_UnLink  equ $02
 F_DatMod  equ $25
 F_IRQ     equ $2A
 I_Open    equ $84
+I_Read    equ $89
 I_GetStt  equ $8D
 I_Close   equ $8F
 E_PERMIT  equ $A4
@@ -48,11 +51,17 @@ X_OPEN    equ $7F01
 X_CLOSE   equ $7F02
 * lines the original's programs and opens take longer than ours (call logs of both boards), and turns of an empty loop in a line
 PERLINE   equ 43
-W_CONFIG  equ 4784-IMPEG*511
-W_CHECK   equ 973
-W_VIDEO   equ 491-IMPEG*15
+W_CONFIG  equ 4472-IMPEG*199
+W_CHECK   equ 765-IMPEG*17
+* so much less on a player with 262 lines
+W_NTSC    equ 12
+W_VIDEO   equ 409-IMPEG*13
+* the path that is opened first takes longer: the original makes a data module for both then
+W_FIRST   equ -113+IMPEG*16
 W_AUDIO   equ 121-IMPEG*4
 W_CLOSE   equ 45
-W_PLAY    equ 13
+W_PLAY    equ 8
 W_SHOW    equ 14
 W_MOVE    equ 9
+* in the storage both devices share: a path was opened
+S_MADE    equ $3B
