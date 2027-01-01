@@ -13,7 +13,7 @@ use crate::ucm::{Fct, Gc, Lct, MapOut, SoundMap, Ucm};
 use crate::volume::{DirEntry, Volume};
 use std::collections::{HashMap, VecDeque};
 
-pub const VERSION: u32 = 31;
+pub const VERSION: u32 = 32;
 const MAGIC: &[u8; 4] = b"SYSK";
 
 pub struct Reader<'a> {
@@ -165,7 +165,7 @@ macro_rules! st_struct {
 }
 
 st_struct!(Regs { d, a, pc, ccr, sup });
-st_struct!(Proc { pid, parent, state, regs, name, block, module, paths, icpt, mask, pending, frames, prio, nest, late, sig_room, traps, sysnum, lib, dirs });
+st_struct!(Proc { pid, parent, state, regs, name, block, module, paths, icpt, mask, pending, frames, prio, nest, late, sig_room, traps, sysnum, lib, dirs, drive });
 st_struct!(Event { id, name, value, links, wait_inc, sig_inc });
 st_struct!(Alarm { id, pid, sig, due, period, routine });
 st_struct!(Bank { color, free, sys });
@@ -325,7 +325,7 @@ impl Kernel {
     pub fn save_state(&self) -> Vec<u8> {
         let Kernel {
             mem, dir, procs, cur, events, events_made, idle_pc, fault_logged, video_pending, video_due, late_wait, video_at, video_hold, video_held, held_by, alarm_until, disc_alarm, started, dirblock, globals, boot_tick, clock, io, ucm, plays, cdda, cost,
-            start_after_cycles, debug: _, close_shared: _, dir_wait: _, extra_lines, pooled: _, srq_blocks, sysvars, returned, forking, pools, stubs, svc, alarms, slice_end, busy, ext, descs, alarm_runs, last_tick, stolen, cart,
+            start_after_cycles, debug: _, close_shared: _, dir_wait: _, drive_from: _, extra_lines, pooled: _, srq_blocks, sysvars, returned, forking, pools, stubs, svc, alarms, slice_end, busy, ext, descs, alarm_runs, last_tick, stolen, cart,
         } = self;
         let mut w = Vec::new();
         w.extend_from_slice(MAGIC);
@@ -388,7 +388,7 @@ impl Kernel {
         if v != VERSION {
             return Err(format!("kernel state version {} not supported (this build reads {})", v, VERSION));
         }
-        let k = Kernel { close_shared: false, pooled: false, dir_wait: false,
+        let k = Kernel { close_shared: false, pooled: false, dir_wait: false, drive_from: 0,
             mem: St::get(r)?,
             dir: St::get(r)?,
             procs: St::get(r)?,

@@ -245,6 +245,10 @@ fn resolve(name: &str) -> Target {
     }
 }
 
+// The driver waits for the disc from 157 lines after the call, 218 lines long
+const DRIVE_FROM_LINES: u32 = 157;
+pub(crate) const DRIVE_WAIT_LINES: u32 = 218;
+
 // A sector as SS_Raw gives it: from byte 12, after the sync pattern.
 const RAW_BYTES: u32 = SECTOR_RAW as u32 - 12;
 
@@ -634,6 +638,18 @@ impl Kernel {
                             // 149 to 153 lines for a file in the root and 159 to 162 two directories down with a cartridge, 174 to 178 and 179 to 186 one down without
                             false => match self.new_dir_lines(h, &p, false) {
                                 n if n > 0 && h.mono4() => n,
+                                // A quarter of a line for each entry the search passes; directories of the path count only when the driver has to read one
+                                n if self.cart.is_some() => {
+                                    let search = vol.entries_before(h, &p) / 4;
+                                    let dirs = p.trim_matches('/').matches('/').count() as u32;
+                                    // the drive's wait starts later by the entries of the sectors before the last one read
+                                    self.drive_from = DRIVE_FROM_LINES + self.io.dir_sector * 10;
+                                    match (n > 0, name.starts_with('/')) {
+                                        (false, _) => search,
+                                        (true, true) => (n + 7 * dirs + search).saturating_sub(3),
+                                        (true, false) => n + 7 + 5 * dirs + search,
+                                    }
+                                }
                                 n => n + 5 * p.trim_matches('/').matches('/').count() as u32,
                             },
                         };

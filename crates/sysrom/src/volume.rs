@@ -136,6 +136,19 @@ impl Volume {
         (0..n).find(|&k| list(d, lbn + k, SECTOR_DATA as u32).iter().any(|e| same_name(&e.name, name))).unwrap_or(n - 1)
     }
 
+    // Entries a search of the directory passes before it finds the file, `.` and `..` included.
+    pub fn entries_before(&self, d: &mut dyn Disc, path: &str) -> u32 {
+        let (dir, name) = path.trim_matches('/').rsplit_once('/').unwrap_or(("", path.trim_matches('/')));
+        let (lbn, size) = match dir {
+            "" => (self.root_lbn, self.root_size),
+            _ => match self.lookup(d, None, dir) {
+                Some(e) if e.dir => (e.lbn, e.size),
+                _ => return 0,
+            },
+        };
+        2 + list(d, lbn, size).iter().take_while(|e| !same_name(&e.name, name)).count() as u32
+    }
+
     // Reads `len` bytes of a Form 1 file from byte `pos`.
     pub fn read(&self, d: &mut dyn Disc, e: &DirEntry, pos: u32, len: u32) -> Vec<u8> {
         let end = (pos + len).min(e.size);
@@ -247,6 +260,13 @@ pub mod tests {
         put(&mut img, 21, &root);
         let v = mount(&mut img).unwrap();
         assert_eq!(["late", "/LATE", "none"].map(|n| v.record_sector(&mut img, n)), [1, 1, 1]);
+    }
+
+    #[test]
+    fn counts_the_entries_a_search_passes() {
+        let mut img = synthetic("a", &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let v = mount(&mut img).unwrap();
+        assert_eq!(["a", "/C", "none", "nodir/a"].map(|n| v.entries_before(&mut img, n)), [2, 4, 5, 0]);
     }
 
     #[test]

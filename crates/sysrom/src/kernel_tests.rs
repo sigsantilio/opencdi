@@ -2984,3 +2984,43 @@ fn an_abort_on_the_490_waits_for_a_sound_map_in_its_last_sector_but_one() {
     }
     assert_eq!((wait(6950), wait(9900)), (0, 0), "the last sector sounds");
 }
+
+#[test]
+fn an_open_waits_for_the_drive_between_two_parts_of_computing() {
+    let (mut h, mut k) = started();
+    k.cost = true;
+    let ci = k.cur.unwrap();
+    let line = h.cycles_per_line() as u64;
+    let now = h.cycles();
+    let p = k.procs[ci].as_mut().unwrap();
+    (p.state, p.drive) = (State::Delay(now), Some((218 * line, 25 * line)));
+    k.on_scanline(&mut h);
+    assert!(matches!(k.procs[ci].as_ref().unwrap().state, State::Disc(t) if t == now + 218 * line));
+    k.procs[ci].as_mut().unwrap().state = State::Disc(now);
+    k.on_scanline(&mut h);
+    let p = k.procs[ci].as_ref().unwrap();
+    assert!(matches!(p.state, State::Delay(t) if t == now + 25 * line) && p.drive.is_none());
+}
+
+#[test]
+fn an_exit_counts_the_cartridge_paths_it_has_closed() {
+    assert_eq!([0, 0xFFFF_FFFF, EXIT_MARK, EXIT_MARK + 1, EXIT_MARK + 2].map(Kernel::exit_closed), [0, 0, 0, 1, 2]);
+}
+
+#[test]
+fn a_fork_returns_early_for_its_own_child_only() {
+    let (mut h, mut k) = started();
+    k.cost = true;
+    let c = k.cur.unwrap();
+    let parent = (0..k.procs.len()).find(|&i| i != c && k.procs[i].is_some()).unwrap_or_else(|| {
+        k.procs.push(k.procs[c].clone());
+        k.procs.len() - 1
+    });
+    k.procs[parent].as_mut().unwrap().state = State::Delay(u64::MAX);
+    let due = |k: &Kernel| match k.procs[parent].as_ref().unwrap().state { State::Delay(t) => t, _ => 0 };
+    k.forking = Some((parent, c));
+    k.fork_returns(&mut h, parent, 5);
+    assert_eq!(due(&k), u64::MAX, "only the new program's own calls count");
+    k.fork_returns(&mut h, c, 5);
+    assert_eq!((due(&k), k.forking), (h.cycles() + 5 * h.cycles_per_line() as u64, None));
+}

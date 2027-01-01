@@ -425,6 +425,7 @@ impl Kernel {
             prio: 255,
             nest: Vec::new(),
             late: 0,
+            drive: None,
             sig_room: 1,
             traps: [None; 16],
             sysnum: false,

@@ -196,6 +196,8 @@ pub struct Proc {
     pub lib: Option<(u16, (u32, Regs))>,
     // The current data and execution directories, empty for the top one of the disc.
     pub dirs: (String, String),
+    // An open that waits for the drive later on: cycles of the wait, 0 once it runs, and of the call after it.
+    pub drive: Option<(u64, u64)>,
 }
 
 impl Proc {
@@ -280,6 +282,8 @@ pub struct Kernel {
     pub(crate) close_shared: bool,
     // The open in progress reads a directory.
     pub(crate) dir_wait: bool,
+    // Lines from the start of such an open to the wait for the drive, 0 when not known
+    pub(crate) drive_from: u32,
     pub srq_blocks: Vec<(usize, u32, u32)>,
     // system variables a title has set with F$SetSys: offset, value
     pub sysvars: Vec<(u32, u32)>,
@@ -376,6 +380,7 @@ impl Kernel {
             pooled: false,
             close_shared: false,
             dir_wait: false,
+            drive_from: 0,
             srq_blocks: Vec::new(),
             sysvars: Vec::new(),
             returned: Vec::new(),
@@ -411,7 +416,7 @@ impl Kernel {
 
     fn tick_at(&self, h: &dyn Host, cycles: u64) -> u64 {
         let t = Self::tick_cycles(h);
-        (h.cycles() + t - self.boot_tick % t) / t
+        (cycles + t - self.boot_tick % t) / t
     }
 
     // The system's tick counter: ticks since its clock started.
@@ -543,15 +548,23 @@ impl Kernel {
             }
             let dir = std::mem::take(&mut self.dir_wait) && call == 0x84 && !r.sup;
             let due = (h.cycles() + lines as u64 * h.cycles_per_line() as u64).saturating_add_signed(self.poll_adjust(h, call, func, r.sup, lines) + self.part_line(h, call, &r) - self.carried(h, ci, r.sup));
+            let from = std::mem::take(&mut self.drive_from);
             let p = self.procs[ci].as_mut().unwrap();
             p.late = 0;
             // A disc read takes the same time with and without interrupts
             // An abort that waits for a sound map sleeps in the driver, tick by tick (play.rs map_wait_490)
             let asleep = (call, func) == (0x8E, 0x31) && lines > 300;
             p.state = if dir || asleep || call == 0x89 && !r.sup && lines > if h.mono4() { TAIL_SEEK_LINES_490 } else { DISC_READ_LINES } { State::Disc(due) } else { State::Delay(due) };
+            // Interrupts before and after the wait for the drive lengthen the open, those during it do not
+            if dir && from > 0 && lines > from + crate::io::DRIVE_WAIT_LINES {
+                let (line, wait) = (h.cycles_per_line() as u64, crate::io::DRIVE_WAIT_LINES as u64);
+                let start = h.cycles() + from as u64 * line;
+                p.drive = Some((wait * line, due.saturating_sub(start + wait * line)));
+                p.state = State::Delay(start);
+            }
             // A process in system state keeps the CPU until it blocks (OS-9 Technical Manual, system state processes), so a title woken by its trap handler's event signal does not run before the handler waits again
             // The woken process runs only when the title's call ends; disc reads, loads and forks let it in
-            let holds = matches!(p.state, State::Delay(_)) && !matches!(call, 0x01 | 0x03 | 0x05 | 0x80 | 0x86 | 0x89);
+            let holds = matches!(p.state, State::Delay(_)) && p.drive.is_none() && !matches!(call, 0x01 | 0x03 | 0x05 | 0x80 | 0x86 | 0x89);
             if p.sysnum || r.sup || holds {
                 self.busy = Some(ci);
             } else if self.busy == Some(ci) {
@@ -692,7 +705,7 @@ impl Kernel {
         let lines = match self.path_dev(ci, r.d[0]) {
             // 5 to 7 lines less than a file in it; an open by a bare name takes 4 to 5 lines less than by a full one (io.rs)
             Some(Dev::Nvr { .. }) if self.cart.is_some() => 128,
-            Some(Dev::Cd { .. }) if self.cart.is_some() => 171,
+            Some(Dev::Cd { .. }) if self.cart.is_some() => 170,
             Some(Dev::NvrFile { .. } | Dev::Nvr { .. }) => 136,
             Some(Dev::Ap) => 133,
             Some(Dev::CdRaw { .. }) => 160,
@@ -714,7 +727,7 @@ impl Kernel {
         // 2 to 6 lines less than the shares of these
         if self.cart.is_some() {
             return match dev {
-                Some(Dev::Cd { .. }) => 12,
+                Some(Dev::Cd { .. }) => 11,
                 Some(Dev::CdRaw { .. }) => 11,
                 Some(Dev::Ap) => 15,
                 Some(Dev::Vid) => 21,
@@ -1166,8 +1179,18 @@ impl Kernel {
             wake_lines += SLEEP_ALARM_LINES + h.mono4() as u64;
         }
         let mut woke = false;
-        for p in self.procs.iter_mut().flatten() {
+        for (i, p) in self.procs.iter_mut().enumerate().filter_map(|(i, p)| p.as_mut().map(|p| (i, p))) {
             match p.state {
+                State::Delay(t) | State::Disc(t) if now >= t && p.drive.is_some() => {
+                    let (wait, rest) = p.drive.take().unwrap_or_default();
+                    // The title's system process, held back by the open, goes on when the open sleeps for the drive
+                    if wait > 0 && self.busy == Some(i) {
+                        self.busy = None;
+                        woke = true;
+                    }
+                    p.state = if wait > 0 { State::Disc(t + wait) } else { State::Delay(t + rest) };
+                    p.drive = (wait > 0).then_some((0, rest));
+                }
                 State::Delay(t) | State::Disc(t) if now >= t => {
                     p.late += ((now - t) % h.cycles_per_line() as u64) as i64;
                     p.state = State::Ready;
@@ -1386,6 +1409,7 @@ impl Kernel {
         if !self.cost {
             return;
         }
+        let load = if self.cart.is_some() { 0 } else { load };
         for p in self.procs.iter_mut().flatten() {
             let n = if Self::in_load(h, p) { load } else { lines };
             if let State::Delay(t) = &mut p.state {
@@ -2956,6 +2980,7 @@ impl Kernel {
             prio,
             nest: Vec::new(),
             late: 0,
+            drive: None,
             sig_room: 1,
             traps: [None; 16],
             sysnum: regs.sup,
