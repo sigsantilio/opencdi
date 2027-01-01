@@ -1599,6 +1599,11 @@ fn executing_no_tables_waits_only_while_a_plane_shows_one() {
     (r.d[1], r.d[2]) = (0x56, 0x0E);
     k.ucm.fcts.clear();
     assert!(matches!(k.ss_dc(&mut h, 2, 0x0E, &mut r), Out::Done));
+    // only the low half of d3 and d4 is a table number
+    let (d3, d4) = (r.d[3], r.d[4]);
+    (r.d[3], r.d[4]) = (d3 | 0xFFFF_0000, d4 | 0xFFFF_0000);
+    assert!(matches!(k.ss_dc(&mut h, 2, 0x0E, &mut r), Out::Done));
+    (r.d[3], r.d[4]) = (d3, d4);
     let shown = crate::ucm::Fct { id: 1, plane: 1, addr: 0, len: 0, lct: None, vsr: None, bytes: 0, run: (0x20_0000, 0x100) };
     k.ucm.fcts.push(shown);
     assert!(matches!(k.ss_dc(&mut h, 2, 0x0E, &mut r), Out::Block(_)));

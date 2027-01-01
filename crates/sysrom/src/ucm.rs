@@ -918,10 +918,12 @@ impl Kernel {
                 // Tables that both planes already show return at once
                 // So does id 0 on a plane that shows no table
                 let shown = |(plane, id): (u8, u32)| if id == 0 { self.ucm.fcts.iter().all(|f| f.plane != plane || f.run.0 == 0) } else { self.fct_idx(id).is_some_and(|i| self.ucm.fcts[i].run.0 != 0) };
-                if [(0, r.d[3]), (1, r.d[4])].into_iter().all(shown) {
+                if [(0, fa), (1, fb)].into_iter().all(shown) {
                     return Out::Done;
                 }
                 // The first show call takes two field table numbers: after 3, 4 and 5 the next one is 8, after 3 and 4 it is 7
+                // only the low half is the table number
+                let (fa, fb) = (r.d[3] & 0xFFFF, r.d[4] & 0xFFFF);
                 if self.ucm.own_fct.0 == 0 {
                     let first = self.free_fct(0);
                     self.ucm.own_fct = (first, self.free_fct(first));
@@ -929,7 +931,7 @@ impl Kernel {
                 // The call gives back the tables it replaces before it returns, line 55 instead of 36 for two, 50 with a cartridge
                 let replaced = self.ucm.fcts.iter().filter(|f| f.run.0 != 0).count().min(2) as u32;
                 let back = if self.cost && !r.sup { replaced * if self.cart.is_some() { 7 } else { 19 } / if self.cart.is_some() { 1 } else { 2 } } else { 0 };
-                for (plane, id) in [(0u8, r.d[3]), (1u8, r.d[4])] {
+                for (plane, id) in [(0u8, fa), (1u8, fb)] {
                     let base = plane_base(plane);
                     // An id of 0 runs the driver's own blank field program on that plane
                     let (first, second) = if id == 0 {
