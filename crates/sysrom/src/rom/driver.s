@@ -53,6 +53,8 @@ SECA      equ 2304
 LEAD      equ 300
 STARTONE  equ 400-IMPEG*100
 STARTSYNC equ 500-IMPEG*200
+* the same for a film of another rate than 25 pictures a second
+STARTFAST equ 300
 APART     equ 900
 
 * status and trigger bits (figures IX.8.10 and IX.8.19)
@@ -1988,7 +1990,12 @@ first     tst.b H_START(a3)
           move.w #STARTONE,d1
           cmpi.w #-1,H_SYNC(a3)
           beq.s .lead
-          move.w #STARTSYNC,d1
+          moveq #$0F,d1
+          and.w V_PRPA,d1
+          subq.w #3,d1
+          beq.s .pal
+          move.w #STARTFAST-STARTSYNC,d1
+.pal      addi.w #STARTSYNC,d1
 .lead     andi.l #$FFFF,d1
           add.l d1,d0
           sub.l H_PTS(a3),d0
