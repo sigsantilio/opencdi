@@ -37,27 +37,19 @@ close     tst.w PD_COUNT(a1)
           moveq #0,d1
           rts
 .last     move.w #X_CLOSE,d0
-          bra.s setcode
+          bra.s driver
 
 getstat   move.w R_D1+2(a5),d0
-          movem.l d2/a1-a6,-(sp)
-          moveq #6,d2
-          bsr.s enter
-          movem.l (sp)+,d2/a1-a6
-          rts
+          movea.l PD_DEV(a1),a0
+          movea.l V_DRIV(a0),a0
+          move.l M_EXEC(a0),d1
+          move.w 6(a0,d1.l),d1
+          jmp 0(a0,d1.w)
 
+* the driver keeps all registers but d0, d1 and a0
 setstat   move.w R_D1+2(a5),d0
-setcode   movem.l d2/a1-a6,-(sp)
-          bsr.s driver
-          movem.l (sp)+,d2/a1-a6
-          rts
-
-driver    moveq #8,d2
-* d2 = offset of the entry in the driver's table
-enter     movea.l PD_DEV(a1),a0
-          movea.l V_STAT(a0),a2
-          movea.l V_DRIV(a0),a3
-          move.l M_EXEC(a3),d1
-          add.w d2,d1
-          move.w 0(a3,d1.l),d1
-          jmp 0(a3,d1.w)
+driver    movea.l PD_DEV(a1),a0
+          movea.l V_DRIV(a0),a0
+          move.l M_EXEC(a0),d1
+          move.w 8(a0,d1.l),d1
+          jmp 0(a0,d1.w)

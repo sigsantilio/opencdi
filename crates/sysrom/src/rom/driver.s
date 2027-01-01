@@ -52,9 +52,9 @@ SECA      equ 2304
 * 22.5 kHz: how long before its clock reference a sector goes, how long before its time the first picture may start
 LEAD      equ 300
 STARTONE  equ 400-IMPEG*100
-STARTSYNC equ 500-IMPEG*200
+STARTSYNC equ 530-IMPEG*230
 * the same for a film of another rate than 25 pictures a second
-STARTFAST equ 300
+STARTFAST equ 315
 APART     equ 900
 
 * status and trigger bits (figures IX.8.10 and IX.8.19)
@@ -263,46 +263,49 @@ term      movem.l a3,-(sp)
 .gone     rts
 
 * d0 = function code; the routines leave their error in d1. d2 last code of the table, d3 first code of the audio half
-getstat   movem.l d2-d7/a1-a6,-(sp)
+getstat   movem.l d2-d7/a2-a4,-(sp)
+          movea.l PD_DEV(a1),a0
+          movea.l V_STAT(a0),a2
+          lea S_VID(a2),a3
           lea gets(pc),a0
           move.w d0,d4
           subi.w #$130,d4
           moveq #$0A,d2
           moveq #$08,d3
           bra.s dispatch
-setstat   movem.l d2-d7/a1-a6,-(sp)
+setstat   movem.l d2-d7/a2-a4,-(sp)
+          movea.l PD_DEV(a1),a0
+          movea.l V_STAT(a0),a2
+          lea S_VID(a2),a3
           lea sets(pc),a0
           move.w d0,d4
           subi.w #$100,d4
           moveq #$26,d2
           moveq #$1E,d3
-          cmpi.w #X_OPEN,d0
-          bcs.s dispatch
-          cmpi.w #X_CLOSE,d0
-          bhi.s dispatch
-          lea S_VID(a2),a3
+dispatch  cmp.w d2,d4
+          bhi.s halves
           tst.b PD_TYP(a1)
-          beq.s .path
-          lea S_AUD(a2),a3
-.path     move.w #openpath-entries,d4
-          cmpi.w #X_OPEN,d0
-          beq.s enter
-          move.w #closepath-entries,d4
-          bra.s enter
-dispatch  lea S_VID(a2),a3
-          tst.b PD_TYP(a1)
-          beq.s .video
-          lea S_AUD(a2),a3
+          bne.s .audio
+          cmp.w d3,d4
+          bcc.s nocall
+          bra.s .look
+.audio    lea S_AUD(a2),a3
           cmp.w d3,d4
           bcs.s nocall
-          bra.s .look
-.video    cmp.w d3,d4
-          bcc.s nocall
-.look     cmp.w d2,d4
-          bhi.s nocall
-          add.w d4,d4
+.look     add.w d4,d4
           move.w 0(a0,d4.w),d4
-          beq.s nocall
+          bne.s enter
+nocall    move.w #E_UNKSVC,d1
+          bra.s leave
+halves    move.w #openpath-entries,d4
+          cmpi.w #X_OPEN,d0
+          beq.s .half
+          move.w #closepath-entries,d4
+          cmpi.w #X_CLOSE,d0
+          bne.s nocall
+.half     tst.b PD_TYP(a1)
+          beq.s enter
+          lea S_AUD(a2),a3
 enter     move.w sr,-(sp)
           ori #$700,sr
           moveq #0,d1
@@ -312,10 +315,8 @@ enter     move.w sr,-(sp)
 leave     tst.w d1
           beq.s .ok
           ori #1,ccr
-.ok       movem.l (sp)+,d2-d7/a1-a6
+.ok       movem.l (sp)+,d2-d7/a2-a4
           rts
-nocall    move.w #E_UNKSVC,d1
-          bra.s leave
 
 * by function code from the first one of each table, 0 without a call; the names are those of IX.8.2
 gets      dc.w create-entries,info-entries,status-entries,0,0,0,0,0,create-entries,status-entries,info-entries
@@ -562,7 +563,8 @@ fields    move.w #SYNCS,d3
           subq.w #1,d2
           beq.s .done
 .same     dbra d3,.turn
-.done
+.done     moveq #W_RELEASE,d0
+          bsr linger
 nowait    moveq #0,d1
           rts
 
@@ -706,7 +708,11 @@ play      bsr getmap
           move.w MD_STREAM(a0),A_STREAM
           move.w #A_ARM,A_CMD
           bsr attenuate
-          tst.b S_TIMED(a2)
+          tst.w H_SYNC(a3)
+          bmi.s .ours
+          moveq #W_SYNC,d0
+          bsr linger
+.ours     tst.b S_TIMED(a2)
           beq.s .timer
           moveq #0,d1
           rts
@@ -1167,8 +1173,8 @@ continue  tst.b H_PLAY(a3)
           tst.b H_START(a3)
           beq.s .out
           move.w #C_CONT,V_CMD
-.out      moveq #0,d1
-          rts
+.out      moveq #W_GO,d0
+          bra linger
 
 startclock clr.b H_PAUS(a3)
           move.l A_CLOCK,H_AT(a3)
@@ -1215,8 +1221,8 @@ chspeed   tst.b H_PLAY(a3)
           cmpi.l #SINGLE,d2
           beq.s .out
           move.w #C_CONT,V_CMD
-.out      moveq #0,d1
-          rts
+.out      moveq #W_GO,d0
+          bra linger
 * no more pictures until the title asks for one (Star Trek II)
 .scan     tst.b H_START(a3)
           beq.s .out
