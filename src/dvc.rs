@@ -586,6 +586,8 @@ pub struct Dvc {
     pub audio_armed: bool,
     pub audio_enabled: bool,
     pub vcd_pixel_clock_13_5: bool,
+    pub single_step: bool, // playback pauses again after the next picture
+    pub slow_motion: u8, // each picture lasts this many extra picture periods (0 = normal speed)
 
     // Timecode tracking
     pub display_timecode: u32,
@@ -696,6 +698,8 @@ impl Dvc {
             audio_armed: false,
             audio_enabled: false,
             vcd_pixel_clock_13_5: false,
+            single_step: false,
+            slow_motion: 0,
 
             display_timecode: 0,
             decoder_timecode: 0,
@@ -784,6 +788,8 @@ impl Dvc {
 
     pub fn reset_video_stream(&mut self) {
         self.video_playing = false;
+        self.slow_motion = 0;
+        self.single_step = false;
         self.video_armed = false;
         self.decoder_enabled = false;
         self.fmv_playback_active = false;
@@ -1406,6 +1412,12 @@ impl Dvc {
         let value = self.get_fmv_word(offset);
         match offset {
             FMV_SYSCMD => {
+                if value & 0x0028 != 0 { // PLAY and CONTINUE carry the slow motion factor in the low three bits
+                    self.slow_motion = (value & 0x0007) as u8;
+                }
+                if value & 0x0078 != 0 { // STEP, or a command that ends it
+                    self.single_step = value & 0x0040 != 0;
+                }
                 if value & 0x0008 != 0 { // PLAY
                     self.video_armed = true;
                     self.video_playing = true;
@@ -1437,6 +1449,9 @@ impl Dvc {
                 if value & 0x0020 != 0 || value & 0x0040 != 0 { // CONTINUE / STEP
                     self.video_armed = false;
                     self.video_playing = true;
+                    if self.single_step {
+                        self.frame_accum = 1.0;
+                    }
                 }
                 if value & 0x0010 != 0 { // PAUSE
                     self.video_playing = false;
@@ -2001,7 +2016,7 @@ impl Dvc {
         let fps = if self.fps > 0.0 { self.fps } else { 25.0 };
         let vsync_hz = if self.vsync_hz > 0.0 { self.vsync_hz } else { 50.0 };
         if self.video_playing {
-            self.frame_accum += fps / vsync_hz;
+            self.frame_accum += fps / vsync_hz / (self.slow_motion as f64 + 1.0);
         } else if self.decoder_enabled
             && !self.video_armed
             && self.video_idle_vsyncs >= 3
@@ -2025,6 +2040,9 @@ impl Dvc {
             }
 
             if got_frame {
+                if std::mem::take(&mut self.single_step) {
+                    self.video_playing = false;
+                }
             } else if !self.has_pending_frame && self.frames_decoded_count > 0 && (self.video_playing || self.video_armed) {
                 let sequence_ended = self
                     .video_decoder
@@ -2168,7 +2186,7 @@ opencdi::impl_state!(Dvc {
     fma_regs, fmv_regs,
     fma_cmd, fma_isr, fma_ier, fma_ivec, fmv_isr, fmv_ier, fmv_ivec, fmv_playback_active, fmv_decoder_active,
     total_cycles, dclk, dclk_accum, timer_accum, timer_counter,
-    video_playing, video_armed, decoder_enabled, audio_armed, audio_enabled, vcd_pixel_clock_13_5,
+    video_playing, video_armed, decoder_enabled, audio_armed, audio_enabled, vcd_pixel_clock_13_5, slow_motion, single_step,
     display_timecode, decoder_timecode, display_frame_counter, decoder_frame_counter, fps, frame_accum, vsync_hz,
     last_seq_width, last_seq_height, last_seq_fps, last_seq_par,
     video_bytes_this_vsync, video_idle_vsyncs, has_pending_frame, pending_frame_idx, pending_frame_pts,
@@ -2917,6 +2935,51 @@ mod trick_and_sync_tests {
         assert!(d.video_armed);
         assert_eq!(d.underflow_count, 0);
         assert_eq!(d.get_fmv_word(FMV_ISR) & (FMV_IRQ_EOD | FMV_IRQ_ESI | FMV_IRQ_NDAT), 0);
+    }
+
+    #[test]
+    fn a_step_shows_one_picture_and_pauses_again() {
+        let mut d = Dvc::new();
+        let mut es = vec![0, 0, 1, 0xB3, 0x01, 0x00, 0x10, 0x13, 0xFF, 0xFF, 0xE0, 0x00];
+        es.extend(std::iter::repeat(0).take(32));
+        for _ in 0..8 {
+            es.extend([0, 0, 1, 0x00, 0x00, 0x08, 0xFF, 0xF8, 0x90, 0x00]);
+            es.extend([0, 0, 1, 0x01, 0x08, 0x00, 0x00, 0x00]);
+        }
+        d.video_decoder = Some(Video::new(es));
+        (d.decoder_enabled, d.frames_decoded_count) = (true, 1);
+        d.cache_sequence_params();
+        let mut command = |value: u16, vsyncs: u32| {
+            let before = d.frames_presented_count;
+            d.set_fmv_word(FMV_SYSCMD, value);
+            d.handle_fmv_write(FMV_SYSCMD);
+            for _ in 0..vsyncs {
+                d.on_vsync();
+            }
+            (d.frames_presented_count - before, d.video_playing)
+        };
+        assert_eq!(command(0x0040, 1), (1, false));
+        assert_eq!(command(0x8000, 10), (0, false));
+        assert_eq!(command(0x0040, 10), (1, false));
+        let (shown, playing) = command(0x0020, 6);
+        assert!(shown > 1 && playing);
+    }
+
+    #[test]
+    fn continue_and_play_set_the_slow_motion_factor() {
+        let mut d = Dvc::new();
+        (d.fps, d.vsync_hz) = (25.0, 50.0);
+        for (command, factor, vsyncs) in [(0x0023, 3, 8), (0x8000, 3, 8), (0x0020, 0, 2), (0x000F, 7, 16), (0x0008, 0, 2)] {
+            d.set_fmv_word(FMV_SYSCMD, command);
+            d.handle_fmv_write(FMV_SYSCMD);
+            assert_eq!(d.slow_motion, factor);
+            (d.video_playing, d.frame_accum) = (true, 0.0);
+            let due = (1..=20).find(|_| {
+                d.on_vsync();
+                d.frame_accum >= 0.999
+            });
+            assert_eq!(due, Some(vsyncs));
+        }
     }
 
     #[test]
