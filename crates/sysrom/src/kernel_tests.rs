@@ -232,23 +232,28 @@ fn signal_runs_the_intercept_routine_and_rte_resumes() {
     w(&mut p, 0x41FA);
     w(&mut p, (handler_at - 2) as u16);
     os9(&mut p, 0x09);
+    moveq_l(&mut p, 2, 0x55);
     moveq_l(&mut p, 0, 0);
     os9(&mut p, 0x0A);
     w(&mut p, 0x303C);
     w(&mut p, 0xAA);
     store_d(&mut p, 0, 0x7008);
+    store_d(&mut p, 2, 0x700C);
     w(&mut p, 0x60FE);
     while p.len() < handler_at {
         w(&mut p, 0x4E71);
     }
     store_d(&mut p, 1, 0x7000);
+    store_d(&mut p, 2, 0x7004);
     os9(&mut p, 0x1E);
     let (mut h, mut k) = boot_with(&p, &[]);
+    h.bus.a[0x7004..0x7008].fill(0xFF);
     h.run_lines(&mut k, 50);
     k.send_signal(&mut h, 2, 0x200);
     h.run_lines(&mut k, 50);
     assert_eq!(u32::from_be_bytes(h.bus.a[0x7000..0x7004].try_into().unwrap()) & 0xFFFF, 0x200);
     assert_eq!(h.bus.a[0x7008..0x700C][3], 0xAA, "execution continued after F$RTE");
+    assert_eq!((h.bus.a[0x7004..0x7008].to_vec(), h.bus.a[0x700F]), (vec![0; 4], 0x55), "the handler starts with a clear d2, the title gets its own back");
 }
 
 #[test]

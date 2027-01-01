@@ -1027,6 +1027,8 @@ impl Kernel {
         p.mask = 1;
         regs.d[1] = sig as u32; // d1 holds the signal value as a clean long
         regs.a[6] = data;
+        // d2 is clear when a handler starts
+        regs.d[2] = 0;
         if !p.sysnum && !regs.sup {
             regs.a[7] = Self::push_signal_frame(h, p.frames.last().unwrap());
         }
