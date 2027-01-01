@@ -2895,11 +2895,12 @@ impl ApplicationHandler for App {
             // --no-host-input: keyboard and mouse never reach the emulator or the shortcuts
             WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } if !self.host_input => {}
             WindowEvent::ModifiersChanged(mods) => self.mods = mods.state(),
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if event.state == ElementState::Pressed {
                         self.keys.insert(code);
-                        if !event.repeat {
+                        // A key already held when the window gets the focus is not a shortcut.
+                        if !event.repeat && !is_synthetic {
                             self.on_key_pressed(el, code);
                         }
                     } else {
