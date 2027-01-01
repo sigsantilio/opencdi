@@ -560,6 +560,11 @@ impl Kernel {
                         if r.d[0] & 2 != 0 {
                             self.extra_lines += if self.cart.is_some() { 16 } else { 18 };
                         }
+                        // each file the search passes takes 13 lines, and a player's shell keeps a file of its own before the title's
+                        self.extra_lines += match nrf::files_before(&mut NvWin(h), a) {
+                            0 => 0,
+                            n => 13 * n + 11,
+                        };
                         Dev::NvrFile { addr: a, pos: 0 }
                     }
                     // Green Book VII.2.4.2: E$CEF for a name that exists, d2 the initial size; the size counts with and without mode bit 5
@@ -1012,6 +1017,8 @@ impl Kernel {
                         if a != *addr {
                             self.nv_moved(*addr, len, a);
                         }
+                        // a resize copies the file's end and its header
+                        self.extra_lines += 98;
                         Out::Done
                     }
                     Err(e) => Out::Err(e),

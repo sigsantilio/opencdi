@@ -101,6 +101,16 @@ pub fn find<S: Store + ?Sized>(s: &mut S, name: &str) -> Option<u32> {
     None
 }
 
+// The files that come before this one in the list.
+pub fn files_before<S: Store + ?Sized>(s: &mut S, file: u32) -> u32 {
+    let (mut a, mut n) = (FIRST, 0);
+    while a != file && n < 256 {
+        a = s.long(a + 32);
+        n += 1;
+    }
+    n
+}
+
 pub fn size<S: Store + ?Sized>(s: &mut S, a: u32) -> u32 {
     s.long(a + 54)
 }

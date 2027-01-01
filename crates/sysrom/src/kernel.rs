@@ -896,6 +896,8 @@ impl Kernel {
             // the rest of a line read's time is in io_read; at the end of the file it takes 7 to 10 lines
             0x8B => 6,
             // 34 and 36 lines less
+            // a create of a name that exists makes no file; the time with a cartridge is inferred
+            0x83 if r.ccr & 1 != 0 => if cart { 166 } else { 193 },
             0x83 => if cart { 219 } else { 254 },
             // 166 lines
             0x87 => if cart { 163 } else { 191 },

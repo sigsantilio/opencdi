@@ -2103,6 +2103,27 @@ fn a_read_of_an_nvram_file_takes_time_by_its_bytes() {
 }
 
 #[test]
+fn an_open_of_an_nvram_file_takes_longer_behind_other_files() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let ci = k.cur.unwrap();
+    for (at, name) in [(0x9000, &b"/nvr/csd\0"[..]), (0x9020, b"/nvr/one\0"), (0x9040, b"/nvr/two\0")] {
+        for (i, c) in name.iter().enumerate() {
+            h.write_u8(at + i as u32, *c);
+        }
+    }
+    let mut call = |k: &mut Kernel, code: u16, at: u32| {
+        let mut r = Regs::default();
+        (r.d[0], r.d[1], r.a[0]) = (1, 3, at);
+        k.extra_lines = 0;
+        (matches!(k.io_call(&mut h, ci, code, &mut r), Out::Done), k.extra_lines)
+    };
+    assert!(call(&mut k, 0x83, 0x9020).0 && call(&mut k, 0x83, 0x9040).0);
+    assert!(!call(&mut k, 0x83, 0x9040).0, "the name exists");
+    assert_eq!([0x9000, 0x9020, 0x9040].map(|a| call(&mut k, 0x84, a)), [(true, 0), (true, 24), (true, 37)]);
+}
+
+#[test]
 fn a_line_read_counts_its_bytes_in_a_word() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);
