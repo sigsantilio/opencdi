@@ -441,6 +441,8 @@ impl Kernel {
             FM_CLOSE => 68,
             _ => 0,
         };
+        // On a player's ROM (seven opens, both boards) a second device that shares the first one's storage opens 26 to 36 lines faster
+        let lines = if opened && !failed && self.gio_shares(gp) { lines - 32 } else { lines };
         let u = self.cio_result(h, ci, u);
         let p = self.procs[ci].as_mut().unwrap();
         p.regs = u;
@@ -453,6 +455,13 @@ impl Kernel {
         }
         load_regs(h, &u);
         self.try_deliver(h, ci);
+    }
+
+    // Another device holds the storage of this path's device
+    fn gio_shares(&self, gp: usize) -> bool {
+        let Some(c) = self.cart.as_ref() else { return false };
+        let Some(g) = c.gpaths.get(gp).and_then(|p| p.as_ref()).map(|p| p.dev) else { return false };
+        c.gdevs[g].stat.0 != 0 && c.gdevs.iter().enumerate().any(|(i, o)| i != g && o.stat.0 == c.gdevs[g].stat.0)
     }
 
     // Frees a guest path; the device stays attached (its interrupt routine keeps running).
