@@ -233,6 +233,9 @@ impl Ciap {
             REG_BMAN => {
                 let before = self.reg(REG_BMAN);
                 self.set(REG_BMAN, before ^ value);
+                if value & 0x0C != 0 {
+                    self.next_header();
+                }
                 // Queuing an audio buffer captures the coding of the last ASHDW write; unqueuing one is reported once.
                 for (i, bit) in [(0usize, 0x01u16), (1, 0x02)] {
                     if value & bit != 0 && before & bit == 0 {
@@ -378,6 +381,19 @@ impl Ciap {
     fn data_buffer(&self) -> Option<usize> {
         let bman = self.reg(REG_BMAN);
         DATA_BUFS.iter().find(|&&(bit, _)| bman & bit != 0).map(|&(_, at)| at)
+    }
+
+    // While the disc delivers, the buffer filled next soon holds the header of the sector under the head; a paused play goes on from that sector.
+    fn next_header(&mut self) {
+        if !(self.drive_active && self.running) || self.start_delay > 0 || self.cdda {
+            return;
+        }
+        if let Some(at) = self.data_buffer() {
+            let f = self.lba + 150;
+            let msf = [f / 4500, f / 75 % 60, f % 75].map(|v| ((v / 10) << 4 | v % 10) as u8);
+            let mode = self.ram[DATA_BUFS[0].1 + DATA_BUFS[1].1 - at + 3];
+            self.ram[at..at + 4].copy_from_slice(&[msf[0], msf[1], msf[2], mode]);
+        }
     }
 
     // A data sector whose sync field reads byte-swapped marks the image swapped; failing headers are descrambled if that fixes them.
@@ -845,6 +861,21 @@ mod tests {
         assert_eq!(c.peek_reg(REG_BMAN) & 0x03, 0x01);
         c.reset();
         assert_eq!(c.peek_reg(REG_BMAN), BMAN_RESET);
+    }
+
+    #[test]
+    fn the_buffer_filled_next_holds_the_header_of_the_arriving_sector() {
+        let mut c = Ciap::default();
+        c.write_reg(REG_CCR, 0x0094, 0);
+        c.drive(super::super::ikat::DriveEvent::Seek(95074));
+        c.ram[0x1200..0x1204].copy_from_slice(&[0x21, 0x09, 0x48, 0x02]);
+        c.write_reg(REG_BMAN, 0x0C, 0);
+        assert_eq!(c.ram[0x1BC2..0x1BC6], [0; 4]);
+        c.write_reg(REG_BMAN, 0x0C, 0);
+        c.start_delay = 0;
+        c.write_reg(REG_BMAN, 0x0C, 0);
+        assert_eq!(c.ram[0x1BC2..0x1BC6], [0x21, 0x09, 0x49, 0x02]);
+        assert_eq!(c.ram[0x1200..0x1204], [0x21, 0x09, 0x48, 0x02]);
     }
 
     #[test]
