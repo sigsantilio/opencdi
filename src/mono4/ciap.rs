@@ -524,11 +524,11 @@ impl Ciap {
         }
     }
 
-    // Selected: file match, and for data, audio and video sectors (end markers among them too) the channel in the mask, or audio on a TACS channel.
+    // Selected: file match, and for data, audio and video sectors (end of record among them too) the channel in the mask, or audio on a TACS channel; the end of the file ends a play on any channel.
     fn selected(&self, file: u8, channel: u8, submode: u8) -> bool {
         let mask = self.reg(REG_TCM1) as u32 | (self.reg(REG_ACM2) as u32) << 16;
         let tacs = submode & 0x24 == 0x24 && self.reg(REG_TACS) & (1 << (channel & 15)) != 0;
-        file as u16 == self.reg(REG_FILE) & 0xFF && (submode & 0x0E == 0 || mask & (1 << (channel & 31)) != 0 || tacs)
+        file as u16 == self.reg(REG_FILE) & 0xFF && (submode & 0x80 != 0 || submode & 0x0E == 0 || mask & (1 << (channel & 31)) != 0 || tacs)
     }
 
     // Selection on, Form 2 audio submode, channel in TACS.
@@ -856,6 +856,8 @@ mod tests {
         assert!(c.selected(1, 15, 0x64) && c.selected(1, 15, 0x65) && !c.selected(0, 15, 0x64));
         // Another channel's end of record is not selected; a sector without type bits needs only the file.
         assert!(!c.selected(1, 12, 0x65) && c.selected(1, 12, 0x60));
+        // The end of the file counts on every channel.
+        assert!(c.selected(1, 31, 0xC9) && !c.selected(0, 31, 0xC9) && !c.selected(1, 31, 0x48));
         // Audio on a TACS channel outside the data mask still reaches the audio path.
         c.write_reg(REG_TACS, 0x1000, 0);
         assert!(c.selected(1, 12, 0x64) && !c.selected(1, 12, 0x48));
