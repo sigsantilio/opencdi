@@ -2075,7 +2075,8 @@ impl Kernel {
             }
             f @ (1 | 2) => {
                 let t = r.d[3];
-                let ticks = if t & 0x8000_0000 != 0 { ((t & 0x7FFF_FFFF) as u64 * 100).div_ceil(256) } else { t as u64 }.max(1);
+                // 16/256 s is 6 ticks: the rest of a tick is dropped
+                let ticks = if t & 0x8000_0000 != 0 { (t & 0x7FFF_FFFF) as u64 * 100 / 256 } else { t as u64 }.max(1);
                 let Some((id, _)) = self.mem.alloc_user(0, ALARM_BYTES) else { return Out::Err(E_MEMFUL) };
                 // a caller in system state names a register image at a0 (d0 to a7, status word, program counter) and gets a call of its routine (OS-9 Technical Manual, F$Alarm in system state)
                 let routine = r.sup.then(|| {
