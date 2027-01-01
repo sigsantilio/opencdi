@@ -127,8 +127,8 @@ const DISC_ALARM_TICKS: u64 = 500;
 const DISC_ALARM_TENTHS: [u64; 4] = [155, 175, 142, 162];
 // Cycles from power-on to the start of the tick counter, 220 and 490, then both with a cartridge; the bounds are 0.2 to 0.5 lines apart
 const TICK_START: [u64; 4] = [11_906_688, 11_890_464, 49_642_464, 49_940_064];
-// the same without a cartridge on NTSC; with one the PAL value is used
-const TICK_START_NTSC: [u64; 2] = [11_831_472, 11_312_448];
+// The same on NTSC
+const TICK_START_NTSC: [u64; 4] = [11_831_472, 11_312_448, 49_558_368, 49_557_072];
 // The time is one tick behind the counter
 pub(crate) const TIME_BEHIND_TICKS: u64 = 1;
 pub const BOOT_PID: u16 = 2;
@@ -396,8 +396,8 @@ impl Kernel {
     }
 
     pub(crate) fn tick_start(h: &dyn Host, cart: bool) -> u64 {
-        let board = h.mono4() as usize;
-        if h.pal() || cart { TICK_START[board + 2 * cart as usize] } else { TICK_START_NTSC[board] }
+        let setup = h.mono4() as usize + 2 * cart as usize;
+        if h.pal() { TICK_START[setup] } else { TICK_START_NTSC[setup] }
     }
 
     // Ticks for sleeps, alarms and time slices; a cyclic alarm's signal comes where the tick counter steps
