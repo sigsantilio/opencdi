@@ -19,6 +19,7 @@ pub const FMV_DISPLAY_PERIOD: usize = 0xAA;
 pub const FMV_SYSCMD: usize = 0xC0;
 pub const FMV_VIDCMD: usize = 0xC2;
 pub const FMV_STREAM: usize = 0xC4;
+pub const FMV_SYNC: usize = 0xC6; // bit 2: pictures follow the system clock
 pub const FMV_IVEC: usize = 0xDC;
 pub const FMV_XFER: usize = 0xDE;
 pub const FMV_BORDER_R: usize = 0x66;
@@ -229,6 +230,11 @@ pub struct MpegSystemDemux {
     pub first_video_pts: Option<u64>,
     pub last_video_pts: Option<u64>,
     pub last_video_dts: Option<u64>,
+    /// PTS of the first intra picture, the first one the decoder can show; `intra_scan` holds the last six video bytes until it is found.
+    pub first_intra_pts: Option<u64>,
+    pub intra_scan: u64,
+    pub intra_scan_pts: Option<u64>,
+    pub intra_scan_done: bool,
     pub first_audio_pts: Option<u64>,
     pub last_audio_pts: Option<u64>,
     pub selected_audio_stream: Option<u8>,
@@ -275,6 +281,7 @@ impl MpegSystemDemux {
         self.first_video_pts = None;
         self.last_video_pts = None;
         self.last_video_dts = None;
+        self.restart_intra_scan();
         self.first_audio_pts = None;
         self.last_audio_pts = None;
         self.program_ends = 0;
@@ -287,6 +294,34 @@ impl MpegSystemDemux {
         self.last_due = None;
         self.interval = 0;
         self.events.clear();
+    }
+
+    fn restart_intra_scan(&mut self) {
+        self.first_intra_pts = None;
+        self.intra_scan = u64::MAX;
+        self.intra_scan_pts = None;
+        self.intra_scan_done = false;
+    }
+
+    // A packet's PTS belongs to the first picture whose start code begins in that packet.
+    fn scan_first_intra(&mut self, payload: &[u8], pts: Option<u64>) {
+        if self.intra_scan_done {
+            return;
+        }
+        let (mut earlier, mut here) = (self.intra_scan_pts.take(), pts);
+        for (i, &b) in payload.iter().enumerate() {
+            self.intra_scan = self.intra_scan << 8 | u64::from(b);
+            if self.intra_scan >> 16 & 0xFFFF_FFFF != 0x0000_0100 {
+                continue;
+            }
+            let pts = if i >= 5 { here.take() } else { earlier.take() };
+            if self.intra_scan >> 3 & 7 == 1 {
+                self.first_intra_pts = pts;
+                self.intra_scan_done = true;
+                return;
+            }
+        }
+        self.intra_scan_pts = here;
     }
 
     fn save_due(&mut self, t: u64) -> bool {
@@ -452,6 +487,7 @@ impl MpegSystemDemux {
             && self.selected_video_stream.map_or(true, |selected| stream_id & 0x0F == selected)
         {
             self.video.extend_from_slice(payload);
+            self.scan_first_intra(payload, pts);
             if let Some(pts) = pts {
                 self.first_video_pts.get_or_insert(pts);
                 self.last_video_pts = Some(pts);
@@ -586,6 +622,7 @@ pub struct Dvc {
     pub audio_armed: bool,
     pub audio_enabled: bool,
     pub vcd_pixel_clock_13_5: bool,
+    pub sync_step: i32, // 1: late pictures run 1/8 period shorter, -1: early ones 1/8 longer, until they are back on the stream's clock
 
     // Timecode tracking
     pub display_timecode: u32,
@@ -696,6 +733,7 @@ impl Dvc {
             audio_armed: false,
             audio_enabled: false,
             vcd_pixel_clock_13_5: false,
+            sync_step: 0,
 
             display_timecode: 0,
             decoder_timecode: 0,
@@ -784,6 +822,7 @@ impl Dvc {
 
     pub fn reset_video_stream(&mut self) {
         self.video_playing = false;
+        self.sync_step = 0;
         self.video_armed = false;
         self.decoder_enabled = false;
         self.fmv_playback_active = false;
@@ -1432,6 +1471,7 @@ impl Dvc {
                         self.video_decoder = None;
                         self.min_video_pts_seen = 0;
                         self.has_min_video_pts = false;
+                        self.demux.restart_intra_scan();
                     }
                 }
                 if value & 0x0020 != 0 || value & 0x0040 != 0 { // CONTINUE / STEP
@@ -1805,6 +1845,25 @@ impl Dvc {
         }
     }
 
+    // How far the next picture is behind the clock of its own stream, in 90 kHz units, for films with separately fed sound; None when they cannot be compared.
+    fn picture_lateness(&self, fps: f64) -> Option<i64> {
+        let playing = self.fma_dma_seen && self.fma_started && self.audio_enabled && !self.audio_stopped;
+        if !playing || !self.video_pts_valid || self.get_fmv_word(FMV_SYNC) & 0x0004 == 0 {
+            return None;
+        }
+        let clock = self.demux.last_scr?;
+        let ticks = (self.frames_presented_count as f64 * 90_000.0 / fps).round() as u64;
+        let late = Self::pts_diff_i64(clock, self.video_pts_base.wrapping_add(ticks) & 0x1_FFFF_FFFF);
+        // A larger gap means the time stamps jumped; once the data has ended the clock stands still and the last pictures only look early.
+        (late.abs() < 5 * 90_000 && (late > 0 || self.video_idle_vsyncs < 3)).then_some(late)
+    }
+
+    fn update_sync_step(&mut self, fps: f64) {
+        let late = self.picture_lateness(fps).unwrap_or(0) as f64 * fps / 90_000.0;
+        let limit = if late.signum() == self.sync_step as f64 { 0.75 } else { 1.5 };
+        self.sync_step = if late.abs() > limit { late.signum() as i32 } else { 0 };
+    }
+
     fn is_pending_frame_due(&self) -> bool {
         if !self.has_pending_frame || !self.video_pts_valid {
             return true;
@@ -1936,7 +1995,9 @@ impl Dvc {
             self.cache_sequence_params();
             let fps = if self.fps > 0.0 { self.fps } else { 25.0 };
             if !self.video_pts_valid {
-                if let Some(base) = if self.has_min_video_pts {
+                if let Some(base) = if self.demux.first_intra_pts.is_some() {
+                    self.demux.first_intra_pts
+                } else if self.has_min_video_pts {
                     Some(self.min_video_pts_seen)
                 } else {
                     self.demux.first_video_pts
@@ -2001,7 +2062,9 @@ impl Dvc {
         let fps = if self.fps > 0.0 { self.fps } else { 25.0 };
         let vsync_hz = if self.vsync_hz > 0.0 { self.vsync_hz } else { 50.0 };
         if self.video_playing {
-            self.frame_accum += fps / vsync_hz;
+            self.update_sync_step(fps);
+            let period = 1.0 - self.sync_step as f64 / 8.0;
+            self.frame_accum += fps / vsync_hz / period;
         } else if self.decoder_enabled
             && !self.video_armed
             && self.video_idle_vsyncs >= 3
@@ -2168,7 +2231,7 @@ opencdi::impl_state!(Dvc {
     fma_regs, fmv_regs,
     fma_cmd, fma_isr, fma_ier, fma_ivec, fmv_isr, fmv_ier, fmv_ivec, fmv_playback_active, fmv_decoder_active,
     total_cycles, dclk, dclk_accum, timer_accum, timer_counter,
-    video_playing, video_armed, decoder_enabled, audio_armed, audio_enabled, vcd_pixel_clock_13_5,
+    video_playing, video_armed, decoder_enabled, audio_armed, audio_enabled, vcd_pixel_clock_13_5, sync_step,
     display_timecode, decoder_timecode, display_frame_counter, decoder_frame_counter, fps, frame_accum, vsync_hz,
     last_seq_width, last_seq_height, last_seq_fps, last_seq_par,
     video_bytes_this_vsync, video_idle_vsyncs, has_pending_frame, pending_frame_idx, pending_frame_pts,
@@ -2184,7 +2247,7 @@ opencdi::impl_state!(Dvc {
 });
 
 opencdi::impl_state!(MpegSystemDemux {
-    pending, video, audio, last_scr, first_video_pts, last_video_pts, last_video_dts, first_audio_pts, last_audio_pts,
+    pending, video, audio, last_scr, first_video_pts, last_video_pts, last_video_dts, first_intra_pts, intra_scan, intra_scan_pts, intra_scan_done, first_audio_pts, last_audio_pts,
     selected_audio_stream, selected_video_stream, program_ends, scr_base, mux_rate, pack_bytes, run, run_frac, due, last_due, interval,
 } skip { events });
 
@@ -2635,6 +2698,32 @@ mod timing_tests {
         assert_ne!(d_av.get_fma_word(FMA_ISR) & FMA_IRQ_EOI, 0);
     }
 
+    // A picture header with its type (1 intra, 2 predicted, 3 bidirectional) and two bytes of slice data.
+    fn picture(kind: u8) -> [u8; 8] {
+        [0, 0, 1, 0, 0, kind << 3, 0x55, 0x55]
+    }
+
+    #[test]
+    fn a_film_entered_mid_group_takes_its_time_from_the_first_intra_picture() {
+        let (b, i, p) = (picture(3), picture(1), picture(2));
+        let cases: [(&str, Vec<(Option<u64>, Vec<u8>)>, Option<u64>); 4] = [
+            ("intra first", vec![(Some(1_000), i.to_vec()), (Some(4_600), b.to_vec())], Some(1_000)),
+            ("after skipped pictures", vec![(Some(1_000), b.to_vec()), (Some(11_800), [&i[..], &p].concat()), (Some(4_600), b.to_vec())], Some(11_800)),
+            ("header split over packets", vec![(Some(1_000), b.to_vec()), (Some(11_800), i[..4].to_vec()), (Some(4_600), [&i[4..], &b].concat())], Some(11_800)),
+            ("intra without its own time", vec![(Some(1_000), [&b[..], &i].concat()), (Some(11_800), i.to_vec())], None),
+        ];
+        for (name, packets, want) in cases {
+            let mut d = MpegSystemDemux::default();
+            d.clear();
+            for (pts, payload) in &packets {
+                d.feed(&video_packet(*pts, payload));
+            }
+            assert_eq!(d.first_intra_pts, want, "{name}");
+            d.clear();
+            assert_eq!(d.first_intra_pts, None);
+        }
+    }
+
     fn video_packet(pts: Option<u64>, payload: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         match pts {
@@ -2917,6 +3006,26 @@ mod trick_and_sync_tests {
         assert!(d.video_armed);
         assert_eq!(d.underflow_count, 0);
         assert_eq!(d.get_fmv_word(FMV_ISR) & (FMV_IRQ_EOD | FMV_IRQ_ESI | FMV_IRQ_NDAT), 0);
+    }
+
+    #[test]
+    fn pictures_away_from_the_stream_clock_are_brought_back() {
+        let mut d = Dvc::new();
+        (d.fma_dma_seen, d.fma_started, d.audio_enabled, d.audio_stopped) = (true, true, true, false);
+        (d.video_pts_valid, d.video_pts_base) = (true, 900_000);
+        d.set_fmv_word(FMV_SYNC, 0x882E);
+        let check = |d: &mut Dvc, late: i64| {
+            d.demux.last_scr = Some((900_000 + late) as u64);
+            d.update_sync_step(25.0);
+            d.sync_step
+        };
+        for (late, step) in [(5_000, 0), (60_000, 1), (4_000, 1), (2_600, 0), (-5_000, 0), (-6_000, -1), (-2_800, -1), (-2_600, 0), (-6_000, -1), (6_000, 1), (500_000, 0)] {
+            assert_eq!(check(&mut d, late), step, "{late}");
+        }
+        d.video_idle_vsyncs = 3;
+        assert_eq!((check(&mut d, -6_000), check(&mut d, 6_000)), (0, 1));
+        d.set_fmv_word(FMV_SYNC, 0x8801);
+        assert_eq!(check(&mut d, 60_000), 0);
     }
 
     #[test]
