@@ -594,6 +594,8 @@ impl Kernel {
             (0x8E, 0x2D, _) if cart => 12,
             // 0.4 to 1.2 lines more than without
             (0x29, ..) if cart => 6,
+            // A title's one-tick sleep takes 0.3 to 0.7 lines less to the next call than 8 whole lines
+            (0x0A, ..) if !cart && !r.sup => 5,
             // 1 line more than on the 220
             (0x84, ..) if cart && mono4 => 10,
             (0x27, ..) if cart => 6,
@@ -2165,7 +2167,8 @@ impl Kernel {
             return Out::Block(State::SleepForever);
         }
         if n == 1 {
-            self.extra_lines += 8; // A one-tick sleep returns after about 9 scanlines.
+            // Half a line of it is in part_line_tenths
+            self.extra_lines += if r.sup || self.cart.is_some() { 8 } else { 7 };
             r.d[0] = 0;
             return Out::Done;
         }
