@@ -1782,6 +1782,7 @@ feed      tst.b H_PLAY(a3)
           bne .out
           bra.s .go
 .begin    bsr setclock
+          bra.s .check
 .go       tst.w H_AUD(a3)
           bne.s .copy
           tst.b H_HAVEPT(a3)
@@ -1885,18 +1886,26 @@ setclock  movem.l d2-d3/a3-a4,-(sp)
           bsr clock
           movea.l a4,a3
           beq.s .own
+          move.l d0,d3
           move.l d0,d2
           sub.l d4,d2
           add.l d2,d2
           asr.l #1,d2
+          bsr synced
+          beq.s .loose
+* data that lies ahead in a synchronised play waits for the clock (The 7th Guest, third film)
+          tst.l d2
+          bmi.s .joined
+          cmpi.l #APART,d2
+          bhs.s .own
+          bra.s .joined
+.loose    tst.l d2
           bpl.s .far
           neg.l d2
 .far      cmpi.l #APART,d2
           bhs.s .own
-          move.l d0,d3
-          bsr synced
-          beq.s .share
-          movea.l a3,a4
+          bra.s .share
+.joined   movea.l a3,a4
           tst.w H_SYNC(a4)
           bpl.s .named
           movea.l H_OTHER(a3),a4
