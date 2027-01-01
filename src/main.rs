@@ -768,7 +768,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial_disc = disc_arg.filter(|_| !standalone).and_then(|a| {
         find_file(&a).or_else(|| {
             let p = PathBuf::from(&a);
-            if p.exists() || opencdi::cdrom::parse_drive_letter(&p).is_some() { Some(p) } else { None }
+            if p.exists() || opencdi::cdrom::parse_drive_letter(&p).is_some() {
+                Some(p)
+            } else {
+                error!("Disc image {:?} not found", a);
+                None
+            }
         })
     });
 
@@ -1462,6 +1467,8 @@ impl App {
         let is_mono4 = img.report.board == Some(bios::Board::Mono4);
         let target_board = if is_mono4 { BoardKind::Mono4 } else { BoardKind::Mono1 };
 
+        // Changes not yet written would go with the old board.
+        flush_nvram(&mut self.m.bus);
         self.m.bus.set_board(target_board);
         self.m.load_bios_image(&img);
         let mut rep = img.report.clone();
@@ -2895,11 +2902,12 @@ impl ApplicationHandler for App {
             // --no-host-input: keyboard and mouse never reach the emulator or the shortcuts
             WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } if !self.host_input => {}
             WindowEvent::ModifiersChanged(mods) => self.mods = mods.state(),
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if event.state == ElementState::Pressed {
                         self.keys.insert(code);
-                        if !event.repeat {
+                        // A key already held when the window gets the focus is not a shortcut.
+                        if !event.repeat && !is_synthetic {
                             self.on_key_pressed(el, code);
                         }
                     } else {
