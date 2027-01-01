@@ -16,6 +16,7 @@ const RUN_EXTRA: u32 = 11;
 // The title's first call comes 17 lines after the display interrupt, about 14 lines more than an immediate signal
 pub(crate) const SIG_LATENCY_LINES: u64 = 14;
 const MAP_SIGNAL_LINES: u64 = 38;
+const MAP_START_LINES: u64 = 22;
 const SIG_ASK_LINES: u64 = 6;
 const TICK_SIGNAL_LINES: u64 = 3;
 pub const TITLE_COLUMNS: u32 = 8;
@@ -411,8 +412,9 @@ impl Kernel {
 
     pub fn map_out_start(&mut self, h: &mut dyn Host, idx: usize, asy: u32, pid: u16) {
         let Some(mut m) = self.ucm.map_out.clone() else {
-            let now = h.cycles();
-            return self.map_begin(h, (idx, asy, pid), now, false);
+            // The sound starts towards the end of the call
+            let at = h.cycles() + if self.cost && !h.mono4() { MAP_START_LINES * h.cycles_per_line() as u64 } else { 0 };
+            return self.map_begin(h, (idx, asy, pid), at, false);
         };
         // A new map cuts the old one off at the next sector, and the old one's block is marked finished at the call.
         if !m.signalled && !self.last_sector(h, &m) {

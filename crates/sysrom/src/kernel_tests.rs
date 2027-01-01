@@ -409,7 +409,7 @@ fn a_sound_map_plays_once_queues_the_next_and_marks_its_status_block() {
     call(&mut h, &mut k, 1, 1, 0, 0x8000);
     call(&mut h, &mut k, 1, 2, 0, 0x8004);
     assert_eq!(h.bus.adpcm.len(), 1, "the second map waits for the end of the first pass");
-    let t0 = h.bus.cycles;
+    let t0 = h.bus.cycles + MAP_START * h.cycles_per_line() as u64;
     let pass = 2016u64 * 75 * 200_000 / 18900;
     assert_eq!(h.read_u16(0x8000) & 1, 1, "the first map's only sector has started");
     h.bus.cycles = t0 + pass - 60_000;
@@ -483,12 +483,15 @@ fn a_sound_map_plays_the_data_and_loop_points_its_descriptor_names() {
     assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
     assert_eq!(h.bus.adpcm, [(1_000_000 + 18 * 128, false, false, 18900)]);
     let sector = 4032 * 75 * 200_000 / 18900;
-    assert_eq!(k.ucm.map_out.as_ref().unwrap().due - h.bus.cycles, sector);
+    assert_eq!(k.ucm.map_out.as_ref().unwrap().due - h.bus.cycles, sector + MAP_START * h.cycles_per_line() as u64);
     h.bus.cycles += 3 * sector;
     k.run_map_out(&mut h);
     assert_eq!(h.bus.adpcm.len(), 2, "groups 36 to 71 are two sectors, played once");
     assert_eq!(h.bus.adpcm[1], (1_000_000 + 18 * 128, false, false, 18900));
 }
+
+// Lines from a call that starts a sound map on a silent chip to the start of the sound.
+const MAP_START: u64 = 22;
 
 #[test]
 fn a_new_sound_map_cuts_the_playing_one_off_at_the_next_sector() {
@@ -500,7 +503,7 @@ fn a_new_sound_map_cuts_the_playing_one_off_at_the_next_sector() {
     };
     call(&mut h, &mut k, 0, 4, 90, 0);
     let sector = 4032 * 75 * 200_000 / 18900;
-    let t0 = h.bus.cycles;
+    let t0 = h.bus.cycles + MAP_START * h.cycles_per_line() as u64;
     call(&mut h, &mut k, 1, 1, 0, 0x8000);
     h.bus.cycles = t0 + sector + sector / 2;
     k.run_map_out(&mut h);
@@ -1778,7 +1781,7 @@ fn a_sound_map_of_more_sectors_is_finished_when_its_last_sector_starts() {
     assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
     assert_eq!((h.read_u16(desc + 28), h.read_u32(desc + 18), h.read_u32(desc + 22)), (36, addr + 36 * 128, 0x7000));
     let sector = 4032 * 75 * 200_000 / 18900;
-    h.bus.cycles += sector;
+    h.bus.cycles += sector + MAP_START * h.cycles_per_line() as u64;
     k.run_map_out(&mut h);
     assert_eq!((h.read_u16(0x7000), h.read_u16(desc + 28), h.read_u32(desc + 18)), (0, 54, 0));
     h.bus.cycles += sector;
@@ -1971,7 +1974,7 @@ fn a_sector_change_of_a_sound_map_takes_time_from_the_running_title() {
     (r.d[2], r.d[3], r.a[0]) = (1, 1, 0x7000);
     assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
     assert_eq!(k.cur, Some(ci));
-    h.bus.cycles += 4032 * 75 * 200_000 / 18900;
+    h.bus.cycles += 4032 * 75 * 200_000 / 18900 + MAP_START * h.cycles_per_line() as u64;
     k.run_map_out(&mut h);
     let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("the title still runs") };
     assert!((6..=7).contains(&((t - h.cycles()) / h.cycles_per_line() as u64)));
@@ -1991,9 +1994,10 @@ fn the_signal_of_a_sound_map_started_by_the_interrupt_comes_after_its_time_is_ta
         (r.d[1], r.d[2], r.d[3], r.a[0]) = (0x3B, 1, 1, 0x7000);
         assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
     }
+    assert_eq!(k.ucm.map_out.as_ref().unwrap().due - h.cycles(), 4032 * 75 * 200_000 / 18900 + MAP_START * line);
     k.ucm.sig_due.clear();
     k.procs[ci].as_mut().unwrap().pending.clear();
-    h.bus.cycles += 4032 * 75 * 200_000 / 18900;
+    h.bus.cycles = k.ucm.map_out.as_ref().unwrap().due;
     k.run_map_out(&mut h);
     let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("the title still runs") };
     assert_eq!(((t - h.cycles()) / line, k.ucm.sig_due.len()), (38, 1));
