@@ -2956,3 +2956,29 @@ fn the_title_has_ended_when_it_and_the_programs_it_started_are_gone() {
     k.procs.push(other.procs[2].take());
     assert!(!k.title_ended(), "a program the title started still runs");
 }
+
+#[test]
+fn an_abort_on_the_490_waits_for_a_sound_map_in_its_last_sector_but_one() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.bus.mono4 = true;
+    k.cost = true;
+    let line = h.cycles_per_line() as u64;
+    // a map of three sectors of 18.9 kHz mono
+    let mut r = Regs::default();
+    (r.d[1], r.d[3], r.d[4]) = (0x3B, 4, 54);
+    assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
+    (r.d[1], r.d[2], r.d[3], r.a[0]) = (0x3B, 1, 1, 0x8000);
+    assert!(matches!(k.ap_stat(&mut h, 1, &mut r, true), Out::Done));
+    let (t0, sector) = (h.bus.cycles, 4032 * 75 * h.cycles_per_sector() as u64 / 18900);
+    let mut wait = |lines: u64| {
+        h.bus.cycles = t0 + lines * line;
+        k.run_map_out(&mut h);
+        k.map_wait_490(&mut h) as u64
+    };
+    assert_eq!((wait(100), wait(3200)), (0, 0), "the first sector sounds");
+    for at in [3600, 6700] {
+        let end = at + wait(at);
+        assert!((3 * sector / line..3 * sector / line + 340).contains(&end), "the abort at {at} ends at {end}");
+    }
+    assert_eq!((wait(6950), wait(9900)), (0, 0), "the last sector sounds");
+}

@@ -526,7 +526,9 @@ impl Kernel {
             let p = self.procs[ci].as_mut().unwrap();
             p.late = 0;
             // A disc read takes the same time with and without interrupts
-            p.state = if dir || call == 0x89 && !r.sup && lines > if h.mono4() { TAIL_SEEK_LINES_490 } else { DISC_READ_LINES } { State::Disc(due) } else { State::Delay(due) };
+            // An abort that waits for a sound map sleeps in the driver, tick by tick (play.rs map_wait_490)
+            let asleep = (call, func) == (0x8E, 0x31) && lines > 300;
+            p.state = if dir || asleep || call == 0x89 && !r.sup && lines > if h.mono4() { TAIL_SEEK_LINES_490 } else { DISC_READ_LINES } { State::Disc(due) } else { State::Delay(due) };
             // A process in system state keeps the CPU until it blocks (OS-9 Technical Manual, system state processes), so a title woken by its trap handler's event signal does not run before the handler waits again
             // The woken process runs only when the title's call ends; disc reads, loads and forks let it in
             let holds = matches!(p.state, State::Delay(_)) && !matches!(call, 0x01 | 0x03 | 0x05 | 0x80 | 0x86 | 0x89);

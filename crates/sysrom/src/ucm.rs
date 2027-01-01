@@ -368,7 +368,12 @@ impl Kernel {
         let rate = if (c & 0x0C) == 0x04 { 18900 } else { 37800 };
         let (stereo, eight) = (c & 1 == 1, (c & 0x30) == 0x10);
         h.audio_map_groups(&payload, stereo, eight, rate);
-        // Playing time of the sector: groups x units x 28 samples per channel at the sample rate (Green Book VII.2.2.4, ADPCM levels).
+        Self::map_sector_time(h, c)
+    }
+
+    // Playing time of a sector: groups x units x 28 samples per channel at the sample rate (Green Book VII.2.2.4, ADPCM levels).
+    fn map_sector_time(h: &dyn Host, c: u8) -> u64 {
+        let (rate, stereo, eight) = (if (c & 0x0C) == 0x04 { 18900 } else { 37800 }, c & 1 == 1, (c & 0x30) == 0x10);
         let units = if eight { 4 } else { 8 };
         let per_channel = 18 * units * 28 / if stereo { 2 } else { 1 };
         (per_channel * 75 * h.cycles_per_sector() as u64 / rate as u64).max(1)
@@ -412,6 +417,16 @@ impl Kernel {
             self.ucm.map_out = Some(m);
         }
         self.ucm.map_pending = Some((idx, asy, pid));
+    }
+
+    // The time of a sector of the map that plays, the end of the current one, how many come after it and how many the map has.
+    pub(crate) fn map_left(&self, h: &mut dyn Host) -> Option<(u64, u64, u64, u64)> {
+        let m = self.ucm.map_out.as_ref()?;
+        let desc = self.ucm.maps[m.idx].desc;
+        let (g0, g1) = Self::map_region(h, desc);
+        let (n, coding) = ((g1 - g0).div_ceil(18) as u64, h.read_u8(desc + 30));
+        let after = (g1.saturating_sub(m.group).div_ceil(18) as u64).saturating_add((m.left.max(1) as u64 - 1).saturating_mul(n));
+        Some((Self::map_sector_time(h, coding), m.due, after, (Self::map_passes(h, desc).max(1) as u64).saturating_mul(n)))
     }
 
     fn last_sector(&self, h: &mut dyn Host, m: &MapOut) -> bool {

@@ -174,6 +174,7 @@ impl Kernel {
         // SS_Abort on any CD path stops the play in progress on the drive, whatever path started it.
         if !self.plays.is_empty() {
             self.abort_play(h, ci, 0);
+            self.extra_lines += self.map_wait_490(h);
             // The title's handler starts 19 to 24 lines after the call, 2 to 4 later than ours did
             if self.cart.is_none() {
                 self.extra_lines += 3;
@@ -183,6 +184,24 @@ impl Kernel {
             // SS_Abort with no play in progress on the drive returns E$Abort.
             Out::Err(E_ABORT)
         }
+    }
+
+    // Lines an abort of a play on the 490 waits for a sound map: one made while the last sector but one sounds comes back at the first tick after the map's end, any other at once; a sector sounds 206 lines after it was due
+    pub(crate) fn map_wait_490(&self, h: &mut dyn Host) -> u32 {
+        const SOUND_LATE: u64 = 206;
+        // the map has ended this long after it was due
+        const END_LATE: u64 = 130;
+        let line = h.cycles_per_line() as u64;
+        let Some((len, end, after, all)) = self.map_left(h).filter(|_| h.mono4()) else { return 0 };
+        let now = h.cycles().saturating_sub(SOUND_LATE * line);
+        // the sector that sounds ends at `end`, or has not begun yet
+        let rest = after + (now + len < end) as u64;
+        if rest != 1 || all < 2 {
+            return 0;
+        }
+        let over = end + after * len + END_LATE * line;
+        let (t, start) = (Self::tick_cycles(h), self.boot_tick % Self::tick_cycles(h));
+        (((over - start).next_multiple_of(t) + start - h.cycles()) / line).saturating_sub(8) as u32
     }
 
     // Green Book VII.2.2.3 (SS_Pause): the disc stays where it is, the play goes on from there at SS_Cont.
