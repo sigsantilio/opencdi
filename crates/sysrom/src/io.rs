@@ -821,7 +821,7 @@ impl Kernel {
                     }
                 } else if !d.is_empty() {
                     // 57 lines for 110 bytes, 88 for 244; with a cartridge 36 for 1 and 65 for 181
-                    self.extra_lines += if self.cart.is_some() { 34 + d.len() as u32 * 16 / 100 } else { 32 + d.len() as u32 * 23 / 100 };
+                    self.extra_lines += if self.cart.is_some() { 34 + d.len() as u32 * 16 / 100 } else { (32 + d.len() as u32 * 23 / 100).max(44) };
                 }
                 let n = pos + d.len() as u32;
                 (d, n)
