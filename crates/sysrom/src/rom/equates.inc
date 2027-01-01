@@ -62,6 +62,7 @@ W_AUDIO   equ 121-IMPEG*4
 W_CLOSE   equ 45
 W_PLAY    equ 8
 W_SHOW    equ 14
+W_PAUSE   equ 9
 W_MOVE    equ 9
 * in the storage both devices share: a path was opened
 S_MADE    equ $3B

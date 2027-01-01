@@ -1009,7 +1009,7 @@ halt      tst.b H_PLAY(a3)
 .clock    bsr.s onemore
           tst.b H_PLAY(a3)
           beq.s .out
-          bsr.s synced
+          bsr synced
           sne d5
           tst.w H_AUD(a3)
           sne d6
@@ -1030,9 +1030,11 @@ halt      tst.b H_PLAY(a3)
 .out      moveq #0,d1
           rts
 
-* a pause comes after the next picture, or after 0.35 s without one (call logs of both boards)
+* a film from disc pauses after the next picture, or after 0.35 s without one; one from memory at once (call logs of both boards)
 onemore   tst.w H_AUD(a3)
           bne.s .out
+          tst.l H_SIZE(a3)
+          bne.s .memory
           tst.b H_START(a3)
           beq.s .out
           movem.l d0-d1/a0-a1,-(sp)
@@ -1042,6 +1044,9 @@ onemore   tst.w H_AUD(a3)
           clr.w S_WAKE(a2)
           movem.l (sp)+,d0-d1/a0-a1
 .out      rts
+* (288 pauses on both boards)
+.memory   moveq #W_PAUSE,d0
+          bra linger
 
 stopclock bsr clock
           beq.s .none
@@ -1169,7 +1174,13 @@ next      tst.b H_PLAY(a3)
           tst.b H_START(a3)
           beq.s .first
           move.w #C_CONT,V_CMD
-.first    rts
+          rts
+* with data there the first single picture does not wait for its time (call logs of both boards, 12 waits)
+.first    tst.b H_HAVEPT(a3)
+          beq.s .wait
+          bsr startnow
+.wait     moveq #0,d1
+          rts
 jump      move.w #C_STOP,V_CMD
           bsr nofeed
           move.w #$0F2F,V_IER
@@ -1916,11 +1927,14 @@ first     tst.b H_START(a3)
           sub.l H_PTS(a3),d0
           btst #30,d0
           bne.s .out
+.play     bsr.s startnow
+.out      rts
+
 * slow motion slows the clock from here on
-.play     bsr clock
+startnow  bsr clock
           beq.s .go
           move.l d0,H_SCR(a3)
           move.l A_CLOCK,H_AT(a3)
 .go       st H_START(a3)
           move.w #C_PLAY,V_CMD
-.out      rts
+          rts
