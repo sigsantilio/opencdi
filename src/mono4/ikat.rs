@@ -383,7 +383,7 @@ impl Ikat {
 }
 
 opencdi::impl_state!(Port { cmd, reply, len } skip {});
-opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { door_open, drive_busy, drive_event, loud, trace, reported });
+opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, reported, toc_reply, reset_request } skip { door_open, drive_busy, drive_event, loud, trace });
 
 #[cfg(test)]
 mod tests {
@@ -492,6 +492,22 @@ mod tests {
         k.push_pointer(0, -3);
         let r: Vec<u8> = (0..4).map(|_| k.read(0x0B, 0)).collect();
         assert_eq!(r, [0x4C, 0x00, 0x3D, 0x00]);
+    }
+
+    #[test]
+    fn a_loaded_state_reports_moves_from_its_own_pointer_position() {
+        use opencdi::savestate::{Reader, State};
+        let mut k = Ikat { pointer: (384, 280, 0), ..Ikat::default() };
+        k.write(0x1B, 0x08, 0);
+        (0..4).for_each(|_| { k.read(0x0B, 0); });
+        let mut saved = Vec::new();
+        k.save(&mut saved);
+        k.update_pointer(440, 300, 0);
+        (0..4).for_each(|_| { k.read(0x0B, 0); });
+        k.load(&mut Reader::new(&saved)).unwrap();
+        k.update_pointer(385, 280, 0);
+        let r: Vec<u8> = (0..4).map(|_| k.read(0x0B, 0)).collect();
+        assert_eq!(r, [0x40, 0x01, 0x00, 0x00]);
     }
 
     #[test]
