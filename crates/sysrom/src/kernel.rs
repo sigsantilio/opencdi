@@ -1620,12 +1620,12 @@ impl Kernel {
                 }
             }
             // The call that the interrupt hit does not return before the title's display signal is out
-            if self.cost && (hook || asked.is_some_and(|s| s.2 == 0)) {
+            if self.cost && (busy_hook || asked.is_some_and(|s| s.2 == 0)) {
                 let line = h.cycles_per_line() as u64;
                 let out = h.cycles() + (VIDEO_ISR_LINES + 1) * line;
                 let armed = asked.is_some_and(|s| s.2 == 0);
                 // The handler's first call comes 11 to 13 lines after the call's usual end
-                let more = if hook || self.cart.is_some() && !armed { 0 } else if self.cart.is_some() { 4 * line } else { VIDEO_SIGNAL_CALL_LINES * line };
+                let more = if busy_hook || self.cart.is_some() && !armed { 0 } else if self.cart.is_some() { 4 * line } else { VIDEO_SIGNAL_CALL_LINES * line };
                 for p in self.procs.iter_mut().flatten() {
                     if let State::Delay(t) = &mut p.state {
                         *t = out.max(*t + more);
