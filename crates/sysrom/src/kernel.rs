@@ -151,6 +151,9 @@ const CHAIN_BYTES_PER_LINE: u64 = 136;
 // Lines from the child's wait to the parent's return (Zelda's Adventure, both boards), and from the parent's return to the end of the child's display open (Hotel Mario, Laser Lords).
 const FORK_BLOCK_LINES: u64 = 7;
 const FORK_OPEN_LINES: u64 = 40;
+// The child's F$Load waits for the drive 223 lines after its call on the 220, 236 on the 490; the load then takes 17 and 27 lines longer, 5 of them the parent's F$Wait, the rest inferred to be its F$Fork
+const FORK_LOAD_LINES: [u64; 2] = [223, 236];
+const FORK_LOAD_MORE_LINES: [u32; 2] = [12, 22];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -403,6 +406,10 @@ impl Kernel {
 
     // Ticks for sleeps, alarms and time slices; a cyclic alarm's signal comes where the tick counter steps
     pub fn tick(&self, h: &dyn Host) -> u64 {
+        self.tick_at(h, h.cycles())
+    }
+
+    fn tick_at(&self, h: &dyn Host, cycles: u64) -> u64 {
         let t = Self::tick_cycles(h);
         (h.cycles() + t - self.boot_tick % t) / t
     }
@@ -516,12 +523,23 @@ impl Kernel {
             }),
             false => 0,
         };
+        let mut lines = lines;
+        if self.cost && call == 0x01 && lines > 1000 && !r.sup && self.forking.is_some_and(|f| f.1 == ci) {
+            let board = h.mono4() as usize;
+            self.fork_returns(h, ci, FORK_LOAD_LINES[board]);
+            lines += FORK_LOAD_MORE_LINES[board];
+        }
         let p = self.procs[ci].as_mut().unwrap();
         p.regs = r;
         if lines > 0 {
             let display = call == 0x84 && r.ccr & 1 == 0 && self.is_display(ci, r.d[0]);
             if display {
                 self.fork_returns(h, ci, (lines as u64).saturating_sub(FORK_OPEN_LINES));
+            }
+            // The child's time slice ends in a call, and the parent's F$Fork returns with that call
+            let end = h.cycles() + lines as u64 * h.cycles_per_line() as u64;
+            if self.cost && !r.sup && self.cur == Some(ci) && self.tick_at(h, end) >= self.slice_end {
+                self.fork_returns(h, ci, lines as u64);
             }
             let dir = std::mem::take(&mut self.dir_wait) && call == 0x84 && !r.sup;
             let due = (h.cycles() + lines as u64 * h.cycles_per_line() as u64).saturating_add_signed(self.poll_adjust(h, call, func, r.sup, lines) + self.part_line(h, call, &r) - self.carried(h, ci, r.sup));
@@ -536,7 +554,7 @@ impl Kernel {
             let holds = matches!(p.state, State::Delay(_)) && !matches!(call, 0x01 | 0x03 | 0x05 | 0x80 | 0x86 | 0x89);
             if p.sysnum || r.sup || holds {
                 self.busy = Some(ci);
-            } else if call == 0x03 && self.busy == Some(ci) {
+            } else if self.busy == Some(ci) {
                 // The child runs its first calls before the parent's F$Fork returns; an earlier interrupt may have left the parent marked as holding the CPU.
                 self.busy = None;
             }
@@ -649,7 +667,7 @@ impl Kernel {
     }
 
     // The parent's F$Fork returns when the child first gives up the CPU, by waiting or inside its open of the display
-    fn fork_returns(&mut self, h: &mut dyn Host, child: usize, lines: u64) {
+    pub(crate) fn fork_returns(&mut self, h: &mut dyn Host, child: usize, lines: u64) {
         let Some((parent, _)) = self.forking.filter(|f| f.1 == child) else { return };
         self.forking = None;
         let due = h.cycles() + lines * h.cycles_per_line() as u64;
@@ -886,6 +904,8 @@ impl Kernel {
             0x1D => 75,
             0x19 => 7,
             0x01 => 0,
+            // the child's slice, wait or exit ends it before (fork_returns)
+            0x03 if r.ccr & 1 == 0 => 2000,
             0x03 => 584,
             _ => 0,
         }
@@ -1199,6 +1219,7 @@ impl Kernel {
             return;
         }
         self.slice_end = tick + SLICE_TICKS;
+        self.fork_returns(h, c, 0);
         if let Some(j) = self.best_ready(c + 1, None) {
             if j != c && j != crate::sysstate::SYS_PID {
                 self.log(&format!("f={} slice: {c} -> {j}", h.field() + 1));
@@ -1855,6 +1876,7 @@ impl Kernel {
     }
 
     pub fn exit_proc(&mut self, h: &mut dyn Host, i: usize, status: u16) {
+        self.fork_returns(h, i, FORK_BLOCK_LINES);
         let Some(p) = self.procs[i].as_mut() else { return };
         let parent = p.parent as usize;
         let (blk, md, paths) = (p.block, p.module, std::mem::take(&mut p.paths));
