@@ -2124,6 +2124,23 @@ fn an_open_of_an_nvram_file_takes_longer_behind_other_files() {
 }
 
 #[test]
+fn a_library_of_the_system_stays_after_its_last_unlink() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let ci = k.cur.unwrap();
+    for (i, c) in b"math\0".iter().enumerate() {
+        h.write_u8(0x9000 + i as u32, *c);
+    }
+    let mut r = Regs::default();
+    (r.d[0], r.a[0]) = (15, 0x9000);
+    assert!(matches!(k.f_tlink(&mut h, ci, &mut r), Out::Done));
+    k.extra_lines = 0;
+    let at = r.a[2];
+    assert!(matches!(k.call(&mut h, ci, 0x02, &mut r), Out::Done));
+    assert_eq!((k.dir.find_addr(at).is_some(), k.extra_lines), (true, 0));
+}
+
+#[test]
 fn a_line_read_counts_its_bytes_in_a_word() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);

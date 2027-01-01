@@ -27,7 +27,7 @@ impl Kernel {
             Some(i) => i,
             None => {
                 let m = crate::module::build("cio", 0x0B00, 0x8001, 0, 0, 0, &[0x4E, 0x75]);
-                match self.enter_modules(h, &m) {
+                match self.enter_library(h, &m) {
                     Ok(i) => i,
                     Err(e) => return Out::Err(e),
                 }
@@ -54,7 +54,7 @@ impl Kernel {
             Some(i) => i,
             None => {
                 let m = crate::module::build(name, type_lang, 0x8001, 0, 0, 0, &[0x4E, 0x75]);
-                match self.enter_modules(h, &m) {
+                match self.enter_library(h, &m) {
                     Ok(i) => i,
                     Err(e) => return Out::Err(e),
                 }
@@ -65,6 +65,13 @@ impl Kernel {
         r.a[2] = e.addr;
         r.a[0] += name.len() as u32;
         Out::Done
+    }
+
+    // A library stays when its last user unlinks it, as one in a player's ROM does.
+    fn enter_library(&mut self, h: &mut dyn Host, m: &[u8]) -> Result<usize, u16> {
+        let i = self.enter_modules(h, m)?;
+        self.dir.entries[i].block = None;
+        Ok(i)
     }
 
     fn cio_alloc(&mut self, h: &mut dyn Host, ci: usize, n: u32) -> u32 {
