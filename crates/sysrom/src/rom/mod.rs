@@ -12,8 +12,9 @@ const DEVICE_LINES_490: &str = "90:/mv:RV=\"CTP3\":\r91:/ma:RV=\"CTP3\":\r30:RAM
 // both halves share the driver's storage, which the kernel gives out per port address (OS-9 Technical Manual, pipe devices)
 const PORT: u32 = 0xE0_4000;
 // An empty data module: the kernel looks through unused space more slowly than through a module, so this gives the original's start-up time (call logs of both boards)
-const FILLER: usize = 144_100;
-const FILLER_490: usize = 141_510;
+// The modules end here, whatever the size of the driver
+const FILL_TO: usize = 151_006;
+const FILL_TO_490: usize = 148_428;
 // The filler comes in this many modules, for as many entries in the module directory as with the original: a 220 with 80 has to enlarge the directory in a title's first load (85 in use on the 220, 77 on the 490)
 const FILLERS: usize = 5;
 const FILLERS_490: usize = 7;
@@ -94,7 +95,8 @@ pub fn build(impeg: bool) -> Result<Vec<u8>, String> {
     rom.extend(code("ocfilm", 0x0D01, include_str!("manager.s"), impeg)?);
     rom.extend(code("ocmpeg", 0x0E01, include_str!("driver.s"), impeg)?);
     rom.extend(program("vcd", VIDEO_CD, impeg, 0x8000)?);
-    let (fill, parts) = if impeg { (FILLER_490, FILLERS_490) } else { (FILLER, FILLERS) };
+    let (end, parts) = if impeg { (FILL_TO_490, FILLERS_490) } else { (FILL_TO, FILLERS) };
+    let fill = end - rom.len();
     (1..=parts).for_each(|i| rom.extend(module(&format!("ocfill{i}"), 0x0400, 0x8001, 0x34, &[], &vec![0; fill / parts - 64])));
     rom.resize(SIZE, 0xFF);
     Ok(rom)
@@ -119,6 +121,7 @@ mod tests {
             }
             assert_eq!(names[..7], ["sysgo", "csd_film", "mv", "ma", "ocfilm", "ocmpeg", "vcd"]);
             assert_eq!(names.len(), if impeg { 14 } else { 12 });
+            assert!(at.abs_diff(if impeg { FILL_TO_490 } else { FILL_TO }) < 32);
             assert_eq!(rom.len(), SIZE);
         }
     }
