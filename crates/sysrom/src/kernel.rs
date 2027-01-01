@@ -792,7 +792,7 @@ impl Kernel {
                 0x51 if call == 0x8E && r.d[2] & 0xFFFF == 0 => 78 + (r.d[6] as u64 * 843 / 100_000).min(4000) as u32,
                 // SM_Out 26 lines
                 // 19 while another map plays
-                0x3B if call == 0x8E && r.d[2] & 0xFFFF == 1 && self.ucm.map_pending.is_some() => 18,
+                0x3B if call == 0x8E && r.d[2] & 0xFFFF == 1 && self.ucm.map_pending.is_some() => if self.ucm.map_out.as_ref().is_some_and(|m| m.queued) { 27 } else { 18 },
                 0x3B if call == 0x8E && r.d[2] & 0xFFFF == 1 && cart && r.d[4] == 0 => 16,
                 0x3B if call == 0x8E && r.d[2] & 0xFFFF == 1 => 25,
                 // 5.5 lines from call to call

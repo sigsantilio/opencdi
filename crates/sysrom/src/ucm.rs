@@ -111,6 +111,8 @@ pub struct MapOut {
     pub asy: u32,
     pub pid: u16,
     pub signalled: bool,
+    // it waited for another map to end
+    pub queued: bool,
 }
 
 // State of the graphics cursor (SS_GC): hit point, position, colour long, enabled flag, pattern rows.
@@ -385,7 +387,7 @@ impl Kernel {
         let (left, g0) = (Self::map_passes(h, desc), Self::map_region(h, desc).0);
         let len = self.map_emit(h, idx, g0);
         h.write_u32(desc + 22, asy);
-        let mut m = MapOut { idx, group: g0 + 18, due: at + len, left, asy, pid, signalled: false };
+        let mut m = MapOut { idx, group: g0 + 18, due: at + len, left, asy, pid, signalled: false, queued: false };
         self.map_position(h, &m);
         // A map of one sector is finished when it starts
         if self.last_sector(h, &m) {
@@ -455,6 +457,9 @@ impl Kernel {
             }
             if let Some(next) = self.ucm.map_pending.take() {
                 self.map_begin(h, next, m.due);
+                if let Some(m) = self.ucm.map_out.as_mut() {
+                    m.queued = true;
+                }
             } else if self.last_sector(h, &m) {
                 self.ucm.map_out = None;
             } else {

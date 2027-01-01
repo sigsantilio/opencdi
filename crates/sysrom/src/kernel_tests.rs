@@ -2344,7 +2344,7 @@ fn stopping_a_sound_map_returns_when_the_sector_that_sounds_ends() {
     (r.d[1], r.d[2]) = (0x3B, 2);
     k.ap_stat(&mut h, ci, &mut r, true);
     assert_eq!(k.extra_lines, 0, "nothing sounds");
-    k.ucm.map_out = Some(crate::ucm::MapOut { idx: 0, group: 18, due: h.cycles() + 162 * h.cycles_per_line() as u64, left: 1, asy: 0, pid: 3, signalled: false });
+    k.ucm.map_out = Some(crate::ucm::MapOut { idx: 0, group: 18, due: h.cycles() + 162 * h.cycles_per_line() as u64, left: 1, asy: 0, pid: 3, signalled: false, queued: false });
     k.ap_stat(&mut h, ci, &mut r, true);
     assert!(k.extra_lines == 162 && k.ucm.map_out.is_none());
 }
