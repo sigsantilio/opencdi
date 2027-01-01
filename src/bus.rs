@@ -165,9 +165,13 @@ impl CdiBus {
         let (cdic_ram, sys_ram) = (self.cdic.ram.clone(), self.sys_ram.clone());
         let dvc_ram = (self.dvc.ram1.clone(), self.dvc.ram2.clone());
         self.reset_system();
-        (self.mcd212.plane_a, self.mcd212.plane_b) = planes;
-        (self.cdic.ram, self.sys_ram) = (cdic_ram, sys_ram);
-        (self.dvc.ram1, self.dvc.ram2) = dvc_ram;
+        // Copied back in place: a libretro frontend holds the addresses of these buffers.
+        self.mcd212.plane_a.copy_from_slice(&planes.0[..]);
+        self.mcd212.plane_b.copy_from_slice(&planes.1[..]);
+        self.cdic.ram.copy_from_slice(&cdic_ram[..]);
+        self.sys_ram.copy_from_slice(&sys_ram[..]);
+        self.dvc.ram1.copy_from_slice(&dvc_ram.0[..]);
+        self.dvc.ram2.copy_from_slice(&dvc_ram.1[..]);
         self.mcd212.plane_a[0..8].copy_from_slice(&self.rom[0..8]);
         // Pending replies and drive requests belong to the reset board state and are dropped.
         if let (Some(mut k), Some(m)) = (ikat, self.mono4.as_deref_mut()) {
@@ -1578,6 +1582,25 @@ impl AddressBus for CdiBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_reset_keeps_ram_contents_and_addresses() {
+        let mut bus = CdiBus::new();
+        let fill = |b: &mut [u8], v: u8| {
+            b[0x1000] = v;
+            b.as_ptr()
+        };
+        let parts = |bus: &mut CdiBus, f: &mut dyn FnMut(&mut [u8], u8) -> *const u8| {
+            [f(&mut bus.mcd212.plane_a[..], 1), f(&mut bus.mcd212.plane_b[..], 2), f(&mut bus.sys_ram[..], 3), f(&mut bus.dvc.ram1[..], 4), f(&mut bus.dvc.ram2[..], 5)]
+        };
+        let before = parts(&mut bus, &mut |b, v| fill(b, v));
+        bus.player_reset();
+        let after = parts(&mut bus, &mut |b, v| {
+            assert_eq!(b[0x1000], v);
+            b.as_ptr()
+        });
+        assert_eq!(before, after);
+    }
 
     #[test]
     fn peek_matches_read_without_side_effects() {
