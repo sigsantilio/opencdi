@@ -380,8 +380,12 @@ impl Kernel {
         let (left, g0) = (Self::map_passes(h, desc), Self::map_region(h, desc).0);
         let len = self.map_emit(h, idx, g0);
         h.write_u32(desc + 22, asy);
-        let m = MapOut { idx, group: g0 + 18, due: at + len, left, asy, pid, signalled: false };
+        let mut m = MapOut { idx, group: g0 + 18, due: at + len, left, asy, pid, signalled: false };
         self.map_position(h, &m);
+        // A map of one sector is finished when it starts
+        if self.last_sector(h, &m) {
+            self.map_finished(h, &mut m);
+        }
         self.ucm.map_out = Some(m);
     }
 
@@ -414,9 +418,6 @@ impl Kernel {
         m.left == 1 && m.group >= Self::map_region(h, self.ucm.maps[m.idx].desc).1
     }
 
-    // Signal the owner a little before its last pass ends, as the next SM_Out is expected about one pass after the previous one, slightly early.
-    const MAP_SIGNAL_LEAD_LINES: u64 = 64;
-
     fn map_finished(&mut self, h: &mut dyn Host, m: &mut MapOut) {
         m.signalled = true;
         if m.asy == 0 {
@@ -431,15 +432,9 @@ impl Kernel {
     }
 
     pub fn run_map_out(&mut self, h: &mut dyn Host) {
-        let lead = Self::MAP_SIGNAL_LEAD_LINES * h.cycles_per_line() as u64;
         loop {
             let Some(mut m) = self.ucm.map_out.clone() else { return };
             let now = h.cycles();
-            if !m.signalled && now + lead >= m.due && self.last_sector(h, &m) {
-                self.map_finished(h, &mut m);
-                self.ucm.map_out = Some(m);
-                continue;
-            }
             if m.due > now {
                 return;
             }

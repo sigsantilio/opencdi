@@ -411,19 +411,17 @@ fn a_sound_map_plays_once_queues_the_next_and_marks_its_status_block() {
     assert_eq!(h.bus.adpcm.len(), 1, "the second map waits for the end of the first pass");
     let t0 = h.bus.cycles;
     let pass = 2016u64 * 75 * 200_000 / 18900;
-    h.bus.cycles = t0 + pass - 100_000;
-    k.run_map_out(&mut h);
-    assert_eq!(h.read_u16(0x8000) & 1, 0, "not finished yet");
+    assert_eq!(h.read_u16(0x8000) & 1, 1, "the first map's only sector has started");
     h.bus.cycles = t0 + pass - 60_000;
     k.run_map_out(&mut h);
-    assert_eq!(h.read_u16(0x8000) & 1, 1, "the block is marked a little before the last pass ends");
+    assert_eq!(h.read_u16(0x8004) & 1, 0, "the second map has not started yet");
     h.bus.cycles = t0 + pass + 1;
     k.run_map_out(&mut h);
     assert_eq!(h.bus.adpcm.len(), 2, "the second map starts when the first pass ends");
+    assert_eq!(h.read_u16(0x8004) & 1, 1, "its block is marked finished when it starts");
     h.bus.cycles = t0 + 3 * pass;
     k.run_map_out(&mut h);
     assert_eq!(h.bus.adpcm.len(), 2, "a map without loop count plays once");
-    assert_eq!(h.read_u16(0x8004) & 1, 1, "the second map's block is marked finished");
 }
 
 #[test]
