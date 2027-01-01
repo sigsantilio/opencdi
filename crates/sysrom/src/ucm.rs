@@ -149,6 +149,8 @@ pub struct Ucm {
     pub map_out: Option<MapOut>,
     pub map_pending: Option<(usize, u32, u16)>,
     pub drawmaps: u32,
+    // the volume was set (0x3D) since the last program ended
+    pub volume_set: bool,
     // interlace mode that DC_Intl sets, and the time it changes
     pub intl: Option<(u64, bool)>,
 }
@@ -1103,6 +1105,7 @@ impl Kernel {
     pub fn ap_stat(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs, set: bool) -> Out {
         let code = (r.d[1] & 0xFFFF) as u16;
         let sub = (r.d[2] & 0xFFFF) as u16;
+        self.ucm.volume_set |= set && code == 0x3D;
         match (code, set, sub) {
             (0x3B, true, 0) => {
                 // One group asked gives SMSize 0x900 and NoGrps 1; storage and output are whole sectors of 18 groups, so a one-group map plays 213 ms.

@@ -1910,6 +1910,7 @@ impl Kernel {
     }
 
     pub fn exit_proc(&mut self, h: &mut dyn Host, i: usize, status: u16) {
+        self.ucm.volume_set = false;
         self.fork_returns(h, i, FORK_BLOCK_LINES);
         let Some(p) = self.procs[i].as_mut() else { return };
         let parent = p.parent as usize;
