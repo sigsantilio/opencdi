@@ -785,7 +785,7 @@ pub extern "C" fn retro_reset() {
                 core.machine = Some(m);
                 core.spec = Some(spec);
                 core.autoplay.enabled = option_value(OPT_AUTOPLAY).as_deref() != Some("off");
-                core.shared_nvram_mode = option_value(OPT_NVRAM_MODE).as_deref() == Some("shared");
+                // The NVRAM mode stays as loaded: one game's NVRAM must not go over the shared file.
                 core.shared_nvram_path = Some(resolve_shared_nvram_paths(&dir, mono4).0);
                 core.input.reset();
                 core.autoplay.reset();
