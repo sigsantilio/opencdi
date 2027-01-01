@@ -1462,6 +1462,8 @@ impl App {
         let is_mono4 = img.report.board == Some(bios::Board::Mono4);
         let target_board = if is_mono4 { BoardKind::Mono4 } else { BoardKind::Mono1 };
 
+        // Changes not yet written would go with the old board.
+        flush_nvram(&mut self.m.bus);
         self.m.bus.set_board(target_board);
         self.m.load_bios_image(&img);
         let mut rep = img.report.clone();
