@@ -850,6 +850,7 @@ impl Cdic {
         let is_toc = self.disc_mode == 4 || self.command == 0x27 || self.disc_command == 0x27;
 
         let mut sector_buf = [0u8; CD_SECTOR_RAW_SIZE];
+        let mut headerless = false;
         if !is_toc {
             if !cd.read_sector(self.curr_lba, &mut sector_buf) {
                 error!("CDIC process_sector: read_sector({}) failed!", self.curr_lba);
@@ -879,7 +880,11 @@ impl Cdic {
 
             // Mode 2 sector filtering (Command 0x2A only delivers Mode 2 sectors; skip non-Mode 2 gap/pad sectors,
             // while concealing CloneCD 0x55 unreadable-sector placeholders to keep real-time frame/audio cadence intact)
-            if self.disc_mode == 2 {
+            // An audio track has no headers to filter on, so the driver gets its sectors as they are and rejects them.
+            headerless = sector_buf[1..11] != [0xFF; 10]
+                && !Self::is_clonecd_unreadable_placeholder(&sector_buf)
+                && cd.track_at_lba(self.curr_lba).is_some_and(|t| t.control & 0x40 == 0);
+            if self.disc_mode == 2 && !headerless {
                 if sector_buf[15] != 2 {
                     if self.command == 0x2A
                         && Self::is_clonecd_unreadable_placeholder(&sector_buf)
@@ -974,7 +979,7 @@ impl Cdic {
         let base_offset = ((self.data_buffer & 0x0005) as usize) * 0x0A00;
         let mut dev_idx = base_offset;
 
-        let is_audio_sel = !is_toc && sector_buf[15] == 2 && self.is_mode2_audio_selected(&sector_buf);
+        let is_audio_sel = !is_toc && !headerless && sector_buf[15] == 2 && self.is_mode2_audio_selected(&sector_buf);
 
         // Copy sector header + subheader 1 (bytes 12..20)
         for i in 12..20 {
@@ -1426,6 +1431,19 @@ mod tests {
         let cd = CdRom::open(dir.join("m.cue")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         Some(cd)
+    }
+
+    #[test]
+    fn a_data_read_on_an_audio_track_delivers_its_sectors() {
+        let mut cd = music_disc("cdic-music", &[0x11; 2352]);
+        let mut c = Cdic::new();
+        c.write_reg(0x00, 0x2A);
+        c.write_reg(0x02, 0x0002);
+        c.write_reg(0x04, 0x0000);
+        c.write_reg(0x3FE, 0xC000);
+        c.step_cycles(CD_SECTOR, CD_SECTOR, &mut cd);
+        assert_ne!(c.x_buffer & 0x8000, 0);
+        assert_eq!(c.audio.total_sectors_decoded, 0);
     }
 
     #[test]
