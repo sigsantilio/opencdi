@@ -2259,7 +2259,8 @@ impl Kernel {
             // D_Proc, the running process's descriptor (a title may keep it in a record its extension module checks).
             crate::ext::GLOBAL_PROC => self.proc_desc(h, ci),
             0x40 => base + size,
-            0x7C => if h.pal() { 0x10 } else { 0x00 },
+            // The monitor type is 0x10 on NTSC runs too (Hotel Mario USA, Mutant Rampage).
+            0x7C => 0x10,
             // The tick counter (10 ms ticks), which titles read through F$SetSys very often.
             GLOBAL_TICK => h.read_u32(self.globals + GLOBAL_TICK),
             crate::gio::GLOBAL_PATHS => h.read_u32(self.globals + crate::gio::GLOBAL_PATHS),

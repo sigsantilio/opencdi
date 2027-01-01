@@ -70,7 +70,7 @@ impl Kernel {
             let (b, sz) = self.dirblock;
             h.write_u32(self.globals + 0x3C, b);
             h.write_u32(self.globals + 0x40, b + sz);
-            h.write_u32(self.globals + 0x7C, if h.pal() { 0x10 } else { 0 });
+            h.write_u32(self.globals + 0x7C, 0x10);
         }
     }
 
