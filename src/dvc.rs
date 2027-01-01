@@ -802,12 +802,16 @@ impl Dvc {
         self.video_pts_valid = false;
         self.min_video_pts_seen = 0;
         self.has_min_video_pts = false;
+        self.dvc_stream_fifo.clear();
+        self.demux.clear();
+    }
+
+    // Time code and picture information of the last picture; STOP keeps them, the driver reads them right after it.
+    fn clear_picture_info(&mut self) {
         self.display_timecode = 0;
         self.decoder_timecode = 0;
         self.display_frame_counter = 0;
         self.decoder_frame_counter = 0;
-        self.dvc_stream_fifo.clear();
-        self.demux.clear();
         self.set_fmv_word(0x58, 0);
         self.set_fmv_word(0x5A, 0);
         self.set_fmv_word(0x08, 0);
@@ -818,6 +822,7 @@ impl Dvc {
 
     pub fn reset_stream(&mut self) {
         self.reset_video_stream();
+        self.clear_picture_info();
         self.audio_armed = false;
         self.audio_enabled = false;
         self.vcd_pixel_clock_13_5 = false;
@@ -1418,16 +1423,7 @@ impl Dvc {
                     self.pending_frame_pts = 0;
                     self.video_pts_base = 0;
                     self.video_pts_valid = false;
-                    self.display_frame_counter = 0;
-                    self.decoder_frame_counter = 0;
-                    self.display_timecode = 0;
-                    self.decoder_timecode = 0;
-                    self.set_fmv_word(0x58, 0);
-                    self.set_fmv_word(0x5A, 0);
-                    self.set_fmv_word(0x08, 0);
-                    self.set_fmv_word(0x0A, 0);
-                    self.set_fmv_word(0x0C, 0x0000);
-                    self.set_fmv_word(0x5C, 0x0000);
+                    self.clear_picture_info();
                     if self.video_decoder.as_ref().map_or(true, |d| d.is_buffer_empty()) {
                         self.video_decoder = None;
                         self.min_video_pts_seen = 0;
@@ -1450,6 +1446,7 @@ impl Dvc {
                 }
                 if value & 0x0100 != 0 { // RESET
                     self.reset_video_stream();
+                    self.clear_picture_info();
                     // The system reset also resets the stream parser and its system clock reference; audio play and arm stay as they are.
                     // Dedicated FMA audio streams (DMA/PIO) are independent of FMV video resets and must preserve the audio clock.
                     if !self.fma_dma_seen {
@@ -2954,6 +2951,21 @@ mod trick_and_sync_tests {
         d.window = [280, 384, 200, 320, 0, 0];
         d.get_scanline(40, &mut out, &mut present); // centered y = (280-200)/2 = 40, x = (384-320)/2 = 32
         assert!(present[64] && out[64] == 0xFF00_0001);
+    }
+
+    #[test]
+    fn stop_keeps_the_time_code_and_reset_and_play_clear_it() {
+        for (command, kept) in [(0x0080, true), (0x0100, false), (0x0008, false)] {
+            let mut d = Dvc::new();
+            for (reg, value) in [(0x58, 0x080C), (0x5A, 0x0001), (0x08, 0x080C), (0x0A, 0x0001), (0x0C, 1), (0x5C, 1)] {
+                d.set_fmv_word(reg, value);
+            }
+            d.set_fmv_word(FMV_SYSCMD, command);
+            d.handle_fmv_write(FMV_SYSCMD);
+            for reg in [0x58, 0x5A, 0x08, 0x0A, 0x0C, 0x5C] {
+                assert_eq!(d.get_fmv_word(reg) != 0, kept, "command {command:04X} register {reg:02X}");
+            }
+        }
     }
 
     #[test]
