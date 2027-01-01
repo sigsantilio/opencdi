@@ -786,6 +786,8 @@ impl Kernel {
                 0x32 if call == 0x8E => 39,
                 // GetStt 0x43 takes 19 to 24 lines
                 0x43 if call == 0x8D => if cart { 18 } else { 21 },
+                // observed (test title): SetStt 0x30 takes 40 to 43 lines
+                0x30 if call == 0x8E => 41,
                 // SetStt 0x36 takes 226 to 230 lines
                 0x36 if call == 0x8E => 226,
                 // The error 0x0600 comes back 1 to 2 lines sooner than a write

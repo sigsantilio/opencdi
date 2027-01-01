@@ -324,6 +324,40 @@ fn raw_disc_audio_starts_on_the_second_boundary_and_runs_at_sector_rate() {
     assert!(k.cdda.is_none());
 }
 
+fn open_name(h: &mut TestHost, k: &mut Kernel, name: &str) -> Result<u32, u16> {
+    for (j, b) in name.bytes().chain([0]).enumerate() {
+        h.write_u8(0x7000 + j as u32, b);
+    }
+    sys(h, k, 0x84, [3, 0], [0x7000, 0, 0]).map(|r| r.d[0])
+}
+
+#[test]
+fn a_raw_read_gives_sectors_from_byte_12_up_to_the_end_of_the_file() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.bus.sectors.resize(400, [0u8; crate::host::SECTOR_RAW]);
+    for n in 0..400 {
+        h.bus.sectors[n][12] = n as u8;
+    }
+    h.run_lines(&mut k, 50);
+    let ci = k.cur.unwrap();
+    let path = open_name(&mut h, &mut k, "/cd@").unwrap();
+    let mut call = |h: &mut TestHost, k: &mut Kernel, op: u16, d1: u32, d2: u32| {
+        let mut r = Regs::default();
+        (r.d[0], r.d[1], r.d[2], r.a[0]) = (path, d1, d2, 0x8000);
+        match k.call(h, ci, op, &mut r) {
+            Out::Err(e) => Err(e),
+            _ => Ok((r.d[1], r.d[2])),
+        }
+    };
+    call(&mut h, &mut k, 0x88, 300 * 2048 + 100, 0).unwrap();
+    assert_eq!(call(&mut h, &mut k, 0x8E, 0x2F, 2 * 2340).map(|r| r.0), Ok(4680));
+    assert_eq!((h.read_u8(0x8000), h.read_u8(0x8000 + 2340)), (300u32 as u8, 301u32 as u8));
+    assert_eq!(call(&mut h, &mut k, 0x8D, 5, 0).map(|r| r.1), Ok(302 * 2048));
+    assert_eq!(call(&mut h, &mut k, 0x8E, 0x2F, 1000).err(), Some(crate::err::E_DCPRM));
+    assert_eq!(call(&mut h, &mut k, 0x8E, 0x2E, 0).err(), Some(crate::err::E_UNKSVC));
+    assert_eq!(call(&mut h, &mut k, 0x8E, 0x33, 0).err(), Some(crate::err::E_ILLARG));
+}
+
 #[test]
 fn aborting_raw_disc_audio_marks_its_status_block_aborted() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);

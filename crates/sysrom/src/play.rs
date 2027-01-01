@@ -174,7 +174,12 @@ impl Kernel {
     // Green Book VII.2.2.3 (SS_Pause): the disc stays where it is, the play goes on from there at SS_Cont.
     pub fn ss_pause(&mut self, h: &mut dyn Host) -> Out {
         let due = self.plays.iter_mut().map(|p| &mut p.next_due).chain(self.cdda.as_mut().map(|c| &mut c.next_due));
-        due.for_each(|d| *d = PAUSED);
+        let mut any = false;
+        due.filter(|d| **d != PAUSED).for_each(|d| (*d, any) = (PAUSED, true));
+        // observed (test title on both boards): nothing to pause, or nothing paused to go on with, gives 0x00CB
+        if !any {
+            return Out::Err(E_ILLARG);
+        }
         self.extra_lines += if h.mono4() { PAUSE_LINES_490 } else { PAUSE_LINES };
         Out::Done
     }
@@ -189,7 +194,10 @@ impl Kernel {
             *d = first;
             paused = true;
         }
-        if paused && h.mono4() {
+        if !paused {
+            return Out::Err(E_ILLARG);
+        }
+        if h.mono4() {
             self.extra_lines += ((first - h.cycles()) / line) as u32;
         }
         Out::Done
@@ -545,9 +553,9 @@ mod tests {
         assert_eq!((k.plays.len(), k.plays[0].lbn), (1, 10));
         k.ss_cont(&mut h);
         assert_eq!(k.plays[0].next_due, 900_000_000 + 2 * h.cycles_per_sector() as u64);
-        // a continue without a pause changes nothing
+        // a continue without a pause fails and changes nothing
         h.bus.cycles += 1_000;
-        k.ss_cont(&mut h);
+        assert!(matches!(k.ss_cont(&mut h), Out::Err(E_ILLARG)));
         assert_eq!(k.plays[0].next_due, 900_000_000 + 2 * h.cycles_per_sector() as u64);
     }
 }

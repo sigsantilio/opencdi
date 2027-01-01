@@ -245,6 +245,20 @@ fn resolve(name: &str) -> Target {
     }
 }
 
+// A sector as SS_Raw gives it: from byte 12, after the sync pattern.
+const RAW_BYTES: u32 = SECTOR_RAW as u32 - 12;
+
+// Observed with a test title, codes 0x01 to 0x7F on a file and on the raw disc, both boards: the status codes the disc takes; any other fails with E$UnkSvc
+fn disc_code(code: u16, set: bool, mono4: bool) -> bool {
+    match (set, code) {
+        (_, 0x00) | (false, 0x02 | 0x05 | 0x06 | 0x0E | 0x2C) => true,
+        (true, 0x2A | 0x2B | 0x2D | 0x2F..=0x3A | 0x46 | 0x48..=0x4C | 0x4E..=0x53 | 0x55..=0x57) => true,
+        (true, 0x59 | 0x5A) => mono4,
+        (true, 0x54 | 0x64) => !mono4,
+        _ => false,
+    }
+}
+
 impl Kernel {
     // The driver remembers one sector of one directory and searches a longer one from its first sector
     pub(crate) fn read_dir(&mut self, dir: &str, upto: u32) -> u32 {
@@ -738,6 +752,44 @@ impl Kernel {
         Out::Done
     }
 
+    // Green Book VII.2.2.3.2 (SS_Raw); observed (test title on both boards): the position rounds down to a sector, the read ends with the file, d1 and the low word of d0 hold the bytes read
+    fn ss_raw(&mut self, h: &mut dyn Host, pi: usize, r: &mut Regs) -> Out {
+        let (lbn, size, pos) = match self.io.paths[pi].as_ref().map(|p| &p.dev) {
+            Some(Dev::Cd { e, pos }) => (e.lbn, e.size, *pos),
+            Some(Dev::CdRaw { pos }) => (0, u32::MAX / 2, *pos),
+            _ => return Out::Err(E_UNKSVC),
+        };
+        if r.d[2] % RAW_BYTES != 0 {
+            return Out::Err(E_DCPRM);
+        }
+        if r.d[2] == 0 {
+            r.d[1] = 0;
+            return Out::Done;
+        }
+        if pos >= size {
+            return Out::Err(E_EOF);
+        }
+        let from = pos / 2048;
+        let count = (r.d[2] / RAW_BYTES).min(size.div_ceil(2048) - from);
+        let mut raw = [0u8; SECTOR_RAW];
+        for i in 0..count {
+            if !h.read_sector(lbn + from + i, &mut raw) {
+                return Out::Err(E_READ);
+            }
+            for (k, &b) in raw[12..].iter().enumerate() {
+                h.write_u8(r.a[0] + i * RAW_BYTES + k as u32, b);
+            }
+        }
+        // observed (same runs): one sector takes 242 to 244 lines on the 220 and 908 to 1,032 on the 490, where the drive seeks first
+        self.extra_lines = if h.mono4() { Self::disc_lines_490(h, READ_SEEK_LINES_490 - 417, count) } else { (count as u64 * h.cycles_per_sector() as u64 / h.cycles_per_line() as u64) as u32 + 27 };
+        r.d[1] = count * RAW_BYTES;
+        r.d[0] = r.d[0] & 0xFFFF_0000 | r.d[1] & 0xFFFF;
+        if let Some(Dev::Cd { pos, .. } | Dev::CdRaw { pos }) = self.io.paths[pi].as_mut().map(|p| &mut p.dev) {
+            *pos = ((from + count) * 2048).min(size);
+        }
+        Out::Done
+    }
+
     fn io_read(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs, line: bool) -> Out {
         let Some(pi) = self.path_of(ci, r.d[0]) else { return Out::Err(E_BPNUM) };
         let want = r.d[1];
@@ -1019,6 +1071,9 @@ impl Kernel {
                 return Out::Done;
             }
             (0x2D, Dev::Cd { .. } | Dev::CdRaw { .. }) if set => return self.ss_play(h, ci, pi, r),
+            (0x2F, Dev::Cd { .. } | Dev::CdRaw { .. }) if set => return self.ss_raw(h, pi, r),
+            // observed (test title on both boards): a second Red Book play while one runs fails with 0x00FA
+            (0x32, Dev::Cd { .. } | Dev::CdRaw { .. }) if set && self.cdda.is_some() => return Out::Err(E_IDLL),
             (0x32, Dev::CdRaw { pos }) if set => return self.ss_cdda(h, *pos, r.d[2], r.a[0]),
             (0x31, Dev::Cd { .. }) if set => return self.ss_abort(h, ci, pi),
             (0x33, Dev::Cd { .. } | Dev::CdRaw { .. }) if set => return self.ss_pause(h),
@@ -1038,6 +1093,7 @@ impl Kernel {
             Dev::Ap => self.ap_stat(h, ci, r, set),
             Dev::Ptr if code == 0x59 => self.ss_pt(h, ci, (r.d[2] & 0xFFFF) as u16, r, set),
             Dev::Kb => Out::Done,
+            Dev::Cd { .. } | Dev::CdRaw { .. } if !disc_code(code, set, h.mono4()) => Out::Err(E_UNKSVC),
             // A status request on the standard path 0 fails with E$UnkSvc.
             Dev::Term => Out::Err(E_UNKSVC),
             _ => Out::Done,
