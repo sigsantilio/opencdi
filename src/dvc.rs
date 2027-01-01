@@ -1054,9 +1054,6 @@ impl Dvc {
             let compare = self.get_fmv_word(FMV_TIMER);
             if compare > 0 && self.timer_counter >= compare {
                 self.timer_counter = 0;
-                if (self.get_fma_word(FMA_IER) & FMA_IRQ_POLL) != 0 {
-                    self.or_fma_word(FMA_ISR, FMA_IRQ_POLL);
-                }
                 if (self.get_fmv_word(FMV_IER) & FMV_IRQ_TIM) != 0 {
                     self.or_fmv_word(FMV_ISR, FMV_IRQ_TIM);
                 }
@@ -1575,9 +1572,6 @@ impl Dvc {
         if self.demux.program_ends > 0 {
             trace!(">>> [DVC FMV] PROGRAM END (0xB9) IN VIDEO STREAM (fma_dma_seen={})", self.fma_dma_seen);
             self.or_fmv_word(FMV_ISR, FMV_IRQ_EII | FMV_IRQ_ESI);
-            if !self.fma_dma_seen && (self.audio_enabled || self.audio_armed) {
-                self.or_fma_word(FMA_ISR, FMA_IRQ_EOI);
-            }
             self.demux.program_ends = 0;
         }
 
@@ -1642,8 +1636,11 @@ impl Dvc {
         self.fma_pending |= FMA_IRQ_UNF;
     }
 
-    // Decode events reach the ISR and status words on the next 1/75 s tick.
+    // The poll interrupt and the decode events reach the ISR and status words on the 1/75 s tick.
     fn fma_tick(&mut self) {
+        if self.get_fma_word(FMA_IER) & FMA_IRQ_POLL != 0 {
+            self.or_fma_word(FMA_ISR, FMA_IRQ_POLL);
+        }
         let bits = std::mem::take(&mut self.fma_pending);
         if bits != 0 && (self.audio_enabled || self.audio_armed) {
             self.or_fma_word(FMA_ISR, bits);
@@ -2045,9 +2042,6 @@ impl Dvc {
                         irqs |= FMV_IRQ_NDAT;
                     }
                     self.or_fmv_word(FMV_ISR, irqs);
-                    if !self.fma_dma_seen && (self.audio_enabled || self.audio_armed) {
-                        self.or_fma_word(FMA_ISR, FMA_IRQ_EOI);
-                    }
                     self.set_fmv_word(0x0C, 0x0000);
                     self.set_fmv_word(0x5C, 0x0000); // Return display status to idle
                     self.video_playing = false;
@@ -2440,6 +2434,22 @@ mod timing_tests {
     }
 
     #[test]
+    fn sound_poll_interrupt_comes_75_times_a_second_whatever_the_video_timer() {
+        for timer in [55, 200] {
+            let mut d = dvc();
+            d.set_fmv_word(FMV_TIMER, timer);
+            d.set_fma_word(FMA_IER, FMA_IRQ_POLL);
+            let mut polls = 0;
+            for _ in 0..1000 {
+                d.tick((d.cpu_hz / 1000) as u32);
+                polls += (d.get_fma_word(FMA_ISR) & FMA_IRQ_POLL != 0) as u32;
+                d.acknowledge_fma_isr();
+            }
+            assert!((74..=75).contains(&polls), "{polls}");
+        }
+    }
+
+    #[test]
     fn play_arm_command_does_not_set_interrupt_in_isr() {
         let mut d = Dvc::new();
         d.set_fma_word(FMA_CMD, 0x0002);
@@ -2598,7 +2608,7 @@ mod timing_tests {
     }
 
     #[test]
-    fn video_end_does_not_latch_fma_eoi_when_audio_is_stopped() {
+    fn video_end_is_never_a_sound_end() {
         // Video-only ISO program end (0xB9) while FMA is stopped/unarmed must notify FMV only.
         let mut d = Dvc::new();
         assert!(!d.audio_enabled && !d.audio_armed);
@@ -2628,11 +2638,14 @@ mod timing_tests {
         d.set_fma_word(FMA_IER, FMA_IRQ_EOI);
         assert!(!d.irq_pending());
 
-        // When FMA is armed/playing interleaved audio (!fma_dma_seen), program end still signals EOI.
-        let mut d_av = dvc();
-        d_av.demux.program_ends = 1;
-        d_av.process_stream();
-        assert_ne!(d_av.get_fma_word(FMA_ISR) & FMA_IRQ_EOI, 0);
+        // The sound chip only sees its own stream: a video end between a sound restart and its first data is no sound end.
+        let mut d = dvc();
+        d.demux.program_ends = 1;
+        d.process_stream();
+        assert_eq!(d.get_fma_word(FMA_ISR) & FMA_IRQ_EOI, 0);
+        d.fma_demux.program_ends = 1;
+        d.process_stream();
+        assert_ne!(d.get_fma_word(FMA_ISR) & FMA_IRQ_EOI, 0);
     }
 
     fn video_packet(pts: Option<u64>, payload: &[u8]) -> Vec<u8> {
