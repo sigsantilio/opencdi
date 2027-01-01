@@ -320,6 +320,28 @@ struct CueTrackDef {
     has_idx01: bool,
 }
 
+/// Text of a CUE sheet or disc list as UTF-8 (with or without a byte order mark), or else as Latin-1.
+pub fn sheet_text(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    std::str::from_utf8(bytes).map_or_else(|_| bytes.iter().map(|&b| b as char).collect(), str::to_string)
+}
+
+// The file a CUE sheet names; if it is not there, one of that name beside the sheet, whatever the folder and the letter case.
+fn cue_file_path(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    if path.exists() {
+        return path;
+    }
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let beside = dir.join(base);
+    if beside.exists() {
+        return beside;
+    }
+    let list = std::fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir });
+    let found = list.ok().and_then(|l| l.flatten().find(|e| e.file_name().to_string_lossy().to_lowercase() == base.to_lowercase()));
+    found.map_or(path, |e| e.path())
+}
+
 fn parse_cue_sheet(content: &str) -> (Vec<String>, Vec<CueTrackDef>) {
     let mut file_names: Vec<String> = Vec::new();
     let mut parsed_tracks: Vec<CueTrackDef> = Vec::new();
@@ -568,14 +590,14 @@ impl CdRom {
         let ext = path_ref.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
 
         if ext == "cue" {
-            let content = std::fs::read_to_string(path_ref)?;
+            let content = sheet_text(&std::fs::read(path_ref)?);
             let (file_names, parsed_tracks) = parse_cue_sheet(&content);
 
             let mut files: Vec<File> = Vec::with_capacity(file_names.len());
             let mut file_sizes: Vec<u64> = Vec::with_capacity(file_names.len());
             for fname in &file_names {
-                let fpath = path_ref.parent().map(|p| p.join(fname)).unwrap_or_else(|| PathBuf::from(fname));
-                let file = File::open(&fpath)?;
+                let fpath = cue_file_path(path_ref.parent().unwrap_or(Path::new("")), fname);
+                let file = File::open(&fpath).map_err(|e| format!("cannot open {:?}: {}", fpath, e))?;
                 let fsize = file.metadata()?.len();
                 files.push(file);
                 file_sizes.push(fsize);
@@ -1325,6 +1347,27 @@ mod tests {
         assert_eq!(parse_drive_letter(r"\\.\e:"), Some('E'));
         assert_eq!(parse_drive_letter("game.chd"), None);
         assert_eq!(parse_drive_letter("C:\\games\\mario.iso"), None);
+    }
+
+    #[test]
+    fn cue_sheets_from_other_systems_find_their_files() {
+        let dir = std::env::temp_dir().join(format!("opencdi-cue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Caf\u{e9}.bin", "Game (Track 1).BIN"] {
+            std::fs::write(dir.join(name), vec![0u8; 2352 * 20]).unwrap();
+        }
+        let open = |file: &[u8], start: &[u8]| {
+            let cue = dir.join("disc.cue");
+            std::fs::write(&cue, [start, b"FILE \"", file, b"\" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n"].concat()).unwrap();
+            CdRom::open(&cue).map(|c| c.total_sectors).map_err(|e| e.to_string())
+        };
+        assert_eq!(open("Caf\u{e9}.bin".as_bytes(), b""), Ok(20));
+        assert_eq!(open("Caf\u{e9}.bin".as_bytes(), b"\xEF\xBB\xBF"), Ok(20));
+        assert_eq!(open(b"Caf\xE9.bin", b"REM \xA9\r\n"), Ok(20));
+        assert_eq!(open(b"game (track 1).bin", b""), Ok(20));
+        assert_eq!(open(b"D:\\Discs\\Game (Track 1).bin", b""), Ok(20));
+        assert!(open(b"Other.bin", b"").unwrap_err().contains("Other.bin"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
