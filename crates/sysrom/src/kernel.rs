@@ -95,6 +95,7 @@ const SYS_WAIT_CALL_TENTHS: u64 = 60;
 const SYS_WAIT_LINES_CART: u64 = 3;
 // The title goes on 14 lines after the edge that ends its sleep on the 220, 13 on the 490 and with a cartridge
 const SLEEP_WAKE_LINES: u64 = 14;
+const SLEEP_ALARM_LINES: u64 = 9;
 // The handler's first call comes 32 to 34 lines after the tick edge while the title waits, 29 to 34 while it computes; the handler's own first lines are 5
 const ALARM_LINES: u64 = 27;
 // An alarm with the wake-up signal ends F$Wait 5 lines sooner
@@ -1128,13 +1129,18 @@ impl Kernel {
         self.run_plays(h);
         self.run_cdda(h);
         self.run_map_out(h);
+        let last_alarm = self.alarm_until;
         self.run_alarms(h);
         self.run_irqs(h);
         self.run_sig_due(h);
         self.run_interlace(h);
         let now = h.cycles();
         let tick = self.tick(h);
-        let wake_lines = if self.cart.is_some() { SLEEP_WAKE_LINES - 1 } else { SLEEP_WAKE_LINES - h.mono4() as u64 };
+        let mut wake_lines = if self.cart.is_some() { SLEEP_WAKE_LINES - 1 } else { SLEEP_WAKE_LINES - h.mono4() as u64 };
+        // A sleep that ends at the tick of a system alarm ends 9 lines later on the 220 and 10 on the 490
+        if self.cart.is_none() && self.alarm_until != last_alarm {
+            wake_lines += SLEEP_ALARM_LINES + h.mono4() as u64;
+        }
         let mut woke = false;
         for p in self.procs.iter_mut().flatten() {
             match p.state {
