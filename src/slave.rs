@@ -44,8 +44,8 @@ const ATTENUATION_TABLE: [u8; 46] = [
     0x03, 0x02, 0x02, 0x02, 0x02, 0x01,
 ];
 
-// Drive status with the tray open or the disc taken out; the player's own screen ignores 0 there.
-const DISC_REMOVED: u8 = 0x03;
+// Drive status once the tray has been open and there is no disc; the player's own screen ignores 0 there.
+const NO_DISC: u8 = 0x03;
 
 pub struct SlaveHle {
     pub channels: [SlaveChannel; 4],
@@ -71,6 +71,7 @@ pub struct SlaveHle {
     pub has_disc: bool,
     pub disc_kind: u8, // Ready status: 1 music, 2 CD-i, 4 bridge disc
     pub disc_state: u8,
+    pub tray_open: bool,
     pub disc_timer: u32,
     pub xbus_interrupt_enable: bool,
     pub video_mode: VideoMode,
@@ -102,6 +103,7 @@ impl SlaveHle {
             has_disc: false,
             disc_kind: 0x02,
             disc_state: 0x00,
+            tray_open: false,
             disc_timer: 0,
             xbus_interrupt_enable: false,
             video_mode: VideoMode::Pal,
@@ -127,25 +129,32 @@ impl SlaveHle {
         self.reset_request = false;
         self.disc_timer = 0;
         self.disc_state = if self.has_disc { 0x41 } else { 0x00 };
+        self.tray_open = false;
     }
 
     pub fn set_disc_inserted(&mut self, inserted: bool, disc_kind: u8) {
         self.has_disc = inserted;
         self.disc_kind = disc_kind;
         self.disc_timer = 0;
-        self.disc_state = if inserted { 0x41 } else { DISC_REMOVED };
-        let disc_byte = self.disc_state;
-        info!("Slave: set_disc_inserted({}, kind={}) -> state 0x{:02X}, pushing to Ch3 with IRQ2", inserted, disc_kind, disc_byte);
-        self.prepare_readback(3, &[0xB0, 0x00, disc_byte, 0x15], 0xB0, true);
+        self.disc_state = if inserted { 0x41 } else { NO_DISC };
+        self.tray_open = !inserted;
+        info!("Slave: set_disc_inserted({}, kind={}) -> state 0x{:02X}, pushing to Ch3 with IRQ2", inserted, disc_kind, self.disc_state);
+        self.report_drive();
+    }
+
+    // Drive status: the disc kind, then 0x11 with the tray open or 0x15 with it closed.
+    fn report_drive(&mut self) {
+        self.prepare_readback(3, &[0xB0, 0x00, self.disc_state, if self.tray_open { 0x11 } else { 0x15 }], 0xB0, true);
     }
 
     pub fn notify_disc_swapped(&mut self, disc_kind: u8) {
         self.has_disc = true;
         self.disc_kind = disc_kind;
         self.disc_timer = 0;
-        self.disc_state = 0x41;
+        (self.disc_state, self.tray_open) = (NO_DISC, true);
         info!("Slave: notify_disc_swapped (kind={}) -> sending tray open (0x03) then spinup (0x41 -> ready)", disc_kind);
-        self.prepare_readback(3, &[0xB0, 0x00, DISC_REMOVED, 0x15], 0xB0, true);
+        self.report_drive();
+        (self.disc_state, self.tray_open) = (0x41, false);
     }
 
     pub fn tick(&mut self, cycles: u32) {
@@ -160,7 +169,7 @@ impl SlaveHle {
                 self.disc_state = self.disc_kind;
                 let state = self.disc_state;
                 info!("Slave: disc TOC ready (0x41 -> 0x{:02X}) -> pushing status packet to Ch3 with IRQ2", state);
-                self.prepare_readback(3, &[0xB0, 0x00, state, 0x15], 0xB0, true);
+                self.report_drive();
             }
         }
     }
@@ -290,6 +299,17 @@ impl SlaveHle {
                             ch.in_index = 0;
                             ch.in_count = 0;
                         }
+                        // Open the tray; close it and spin the disc up again if there is one.
+                        0x89 => {
+                            (ch.in_index, ch.in_count) = (0, 0);
+                            (self.disc_state, self.tray_open) = (NO_DISC, true);
+                            self.report_drive();
+                        }
+                        0x92 => {
+                            (ch.in_index, ch.in_count) = (0, 0);
+                            (self.disc_state, self.disc_timer, self.tray_open) = (if self.has_disc { 0x41 } else { NO_DISC }, 0, false);
+                            self.report_drive();
+                        }
                         0x8A => {
                             // Reset player: the slave pulls the system reset line; the machine acts on it after this access
                             ch.in_index = 0;
@@ -389,7 +409,7 @@ impl SlaveHle {
                         0xB0 => {
                             let disc_byte = self.disc_state;
                             info!("Slave CMD 0xB0 completed: Request Disc Status (has_disc={}) -> byte=0x{:02X}", self.has_disc, disc_byte);
-                            self.prepare_readback(3, &[0xB0, 0x00, disc_byte, 0x15], 0xB0, true);
+                            self.report_drive();
                         }
                         0xB1 => {
                             self.prepare_readback(3, &[0xB1, 0x00, 0x00, 0x00], 0xB1, true);
@@ -507,7 +527,7 @@ opencdi::impl_state!(SlaveChannel {
 opencdi::impl_state!(SlaveHle {
     channels, attenuation, device_mouse_x, device_mouse_y, device_mouse_updated, mouse_btn, center_x, center_y,
     input_mouse_x, input_mouse_y, input_mouse_btn,
-    irq_pending, irq_deferred, has_disc, disc_kind, disc_state, disc_timer, xbus_interrupt_enable, video_mode, stream_counter, reset_request,
+    irq_pending, irq_deferred, has_disc, disc_kind, disc_state, disc_timer, tray_open, xbus_interrupt_enable, video_mode, stream_counter, reset_request,
 } skip {
     debug_log,
 });
@@ -532,11 +552,24 @@ mod tests {
         let mut s = SlaveHle::new();
         assert_eq!(s.disc_state, 0x00, "a player started without a disc");
         s.set_disc_inserted(false, 0x02);
-        assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x03, 0x15]);
+        assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x03, 0x11]);
         s.notify_disc_swapped(0x01);
-        assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x03, 0x15]);
+        assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x03, 0x11]);
         s.tick(4_500_000);
         assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x01, 0x15]);
+    }
+
+    #[test]
+    fn open_and_close_report_the_tray() {
+        let mut s = SlaveHle::new();
+        s.set_disc_inserted(true, 0x02);
+        s.tick(4_500_000);
+        s.write(4, 0x89);
+        s.tick(4_500_000);
+        assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x03, 0x11]);
+        s.write(4, 0x92);
+        s.tick(4_500_000);
+        assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x02, 0x15]);
     }
 
     #[test]
