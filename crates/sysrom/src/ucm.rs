@@ -143,6 +143,8 @@ pub struct Ucm {
     pub pt_last: (i32, i32, u8),
     // 490: the position last reported by the input, and the driver's own
     pub pt_490: Option<((i32, i32), (i32, i32))>,
+    // the last pointer read or set of a title's own call: process, cycle, position of a set
+    pub pt_call: Option<(u16, u64, Option<u32>)>,
     // PT_Org's origin, which reads and set positions count from
     pub pt_org: (i32, i32),
     pub maps: Vec<SoundMap>,
@@ -600,6 +602,39 @@ impl Kernel {
             }
         }
         self.ucm.pt_last = s;
+        // A player looks at the pointer 4.5 lines into the call, so a call that began just before the field start meets the new report; for a set of the position inferred
+        if let Some((pid, _, set)) = self.ucm.pt_call.take().filter(|c| h.cycles() - c.1 <= h.cycles_per_line() as u64 * 9 / 2) {
+            match set {
+                Some(to) => self.set_position(h, to),
+                None => {
+                    let (b, at) = self.read_position(h);
+                    if let Some(p) = self.procs[pid as usize].as_mut() {
+                        p.regs.d[0] = (p.regs.d[0] & 0xFFFF_0000) | b;
+                        p.regs.d[1] = at;
+                    }
+                }
+            }
+        }
+    }
+
+    // The button word and the position a pointer read gives.
+    fn read_position(&mut self, h: &mut dyn Host) -> (u32, u32) {
+        let (x, y, b) = self.track_pointer(h);
+        let (x, y) = (x - self.ucm.pt_org.0, Self::screen_y(h, y) - self.ucm.pt_org.1);
+        (0x8000 | buttons(b) as u32, ((x as u32 & 0xFFFF) << 16) | (y as u32 & 0xFFFF))
+    }
+
+    fn set_position(&mut self, h: &mut dyn Host, to: u32) {
+        // The next read returns the set position
+        let y = Self::device_y(h, to as i16 as i32 + self.ucm.pt_org.1);
+        let x = (to >> 16) as i16 as i32 + self.ucm.pt_org.0;
+        match &mut self.ucm.pt_490 {
+            Some((_, own)) => *own = (x, y),
+            None => h.set_pointer(x, y),
+        }
+        // A title that sets the position itself gets no pointer signal for it
+        let (x, y, _) = self.track_pointer(h);
+        (self.ucm.pt_last.0, self.ucm.pt_last.1) = (x, y);
     }
 
     // Routing of requests to the title's extension module.
@@ -733,13 +768,15 @@ impl Kernel {
     }
 
     pub fn ss_pt(&mut self, h: &mut dyn Host, ci: usize, sub: u16, r: &mut Regs, set: bool) -> Out {
-        let (x, y, b) = self.track_pointer(h);
-        let cur = (x, y, buttons(b));
+        self.track_pointer(h);
+        if self.cost && !r.sup && matches!((set, sub), (false, 0) | (true, 3)) {
+            self.ucm.pt_call = Some((ci as u16, h.cycles(), set.then_some(r.d[3])));
+        }
         match (set, sub) {
             (false, 0) => {
-                r.d[0] = (r.d[0] & 0xFFFF_0000) | 0x8000 | cur.2 as u32;
-                let (x, y) = (x - self.ucm.pt_org.0, Self::screen_y(h, y) - self.ucm.pt_org.1);
-                r.d[1] = ((x as u32 & 0xFFFF) << 16) | (y as u32 & 0xFFFF);
+                let (b, at) = self.read_position(h);
+                r.d[0] = (r.d[0] & 0xFFFF_0000) | b;
+                r.d[1] = at;
                 Out::Done
             }
             (true, 1) => {
@@ -751,16 +788,7 @@ impl Kernel {
                 Out::Done
             }
             (true, 3) => {
-                // The next read returns the set position
-                let y = Self::device_y(h, r.d[3] as i16 as i32 + self.ucm.pt_org.1);
-                let x = (r.d[3] >> 16) as i16 as i32 + self.ucm.pt_org.0;
-                match &mut self.ucm.pt_490 {
-                    Some((_, own)) => *own = (x, y),
-                    None => h.set_pointer(x, y),
-                }
-                // A title that sets the position itself gets no pointer signal for it
-                let (x, y, _) = self.track_pointer(h);
-                (self.ucm.pt_last.0, self.ucm.pt_last.1) = (x, y);
+                self.set_position(h, r.d[3]);
                 Out::Done
             }
             (true, 4) => {

@@ -3168,3 +3168,29 @@ fn a_fork_runs_the_new_program_first_when_the_parents_two_ticks_are_over() {
     h.bus.cycles += 60 * line;
     assert!(k.child_first(&h, 170), "a call in between starts nothing new");
 }
+
+#[test]
+fn a_pointer_call_that_starts_just_before_the_field_meets_the_new_report() {
+    for (lines, late) in [(4, true), (5, false)] {
+        let (mut h, mut k) = started();
+        k.cost = true;
+        let c = k.cur.unwrap();
+        let mut r = Regs::default();
+        h.bus.ptr = (10, 20, 0);
+        k.ss_pt(&mut h, c, 0, &mut r, false);
+        k.procs[c].as_mut().unwrap().regs.d[1] = r.d[1];
+        h.bus.cycles += lines * h.cycles_per_line() as u64;
+        h.bus.ptr = (300, 200, 1);
+        k.field_start(&mut h);
+        let d = k.procs[c].as_ref().unwrap().regs.d;
+        assert_eq!(d[1], if late { (300 << 16) | 200 } else { (10 << 16) | 20 }, "{lines} lines");
+        assert_eq!(d[0] & 1, late as u32, "{lines} lines");
+        r.d[3] = (50 << 16) | 60;
+        k.ss_pt(&mut h, c, 3, &mut r, true);
+        h.bus.cycles += lines * h.cycles_per_line() as u64;
+        h.bus.ptr = (400, 300, 1);
+        k.field_start(&mut h);
+        k.ss_pt(&mut h, c, 0, &mut r, false);
+        assert_eq!(r.d[1], if late { (50 << 16) | 60 } else { (400 << 16) | 300 }, "{lines} lines");
+    }
+}
