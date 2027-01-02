@@ -1759,6 +1759,10 @@ impl App {
                             self.current_game_name = opencdi::frontend::disc_display_name(&path);
                             self.add_recent(&path);
                             info!("New disc inserted successfully: {}", self.current_game_name);
+                            // The 490 needs up to three seconds to read a new disc before Play works
+                            if self.m.bus.mono4.is_some() && !self.disc_launched && self.shell_ready_count < 240 {
+                                self.shell_ready_count = 0;
+                            }
 
                             let name_upper = self.current_game_name.to_uppercase();
                             let is_ntsc = self.m.bus.cdrom.as_ref().and_then(|cd| cd.is_ntsc_hint(&self.current_game_name))
@@ -2217,8 +2221,11 @@ impl App {
                 (0x0000C000u32, m.bus.peek_long(0x0000C000u32.wrapping_add(0xFFFF9172)).unwrap_or(0))
             };
 
-            // The shell click targets the Mono-I shell; on the 490 the user clicks Play
-            if shell_state >= 2 && m.bus.mono4.is_none() && self.auto_boot_disc {
+            if m.bus.mono4.is_some() {
+                if self.auto_boot_disc && opencdi::mono4::press_play(&mut m.bus, &mut self.shell_ready_count) {
+                    info!("Player shell ready: pressing Play");
+                }
+            } else if shell_state >= 2 && self.auto_boot_disc {
                 if self.shell_ready_count < 240 {
                     self.shell_ready_count += 1;
                     let btn = match self.shell_ready_count {
@@ -2237,7 +2244,10 @@ impl App {
                 // Shell accepted the click and closed; never fire a second auto-boot click.
                 self.shell_ready_count = 240;
             }
-            if ((m.cpu.pc >= 0x00010000 && m.cpu.pc < 0x00300000) || (m.cpu.pc >= 0x00D00000 && m.cpu.pc < 0x00E00000)) && self.frame_count > 250 {
+            // On the 490 the cartridge's own code runs there while the shell waits
+            let cartridge_counts = m.bus.mono4.is_none() || !self.auto_boot_disc;
+            let pressed = m.bus.mono4.is_some() && self.shell_ready_count >= 240;
+            if (pressed || (m.cpu.pc >= 0x00010000 && m.cpu.pc < 0x00300000) || (cartridge_counts && m.cpu.pc >= 0x00D00000 && m.cpu.pc < 0x00E00000)) && self.frame_count > 250 {
                 info!("Applicazione disco in esecuzione in RAM (PC=0x{:06X}), controllo passato all'utente.", m.cpu.pc);
                 self.disc_launched = true;
                 self.mouse_captured = self.input_device_mode == InputDeviceMode::Mouse;
@@ -2427,7 +2437,7 @@ impl App {
 
         let m = &mut self.m;
 
-        if !self.disc_launched && m.bus.cdrom.is_some() && m.bus.mono4.is_none() && self.auto_boot_disc && self.shell_ready_count < 240 {
+        if !self.disc_launched && m.bus.cdrom.is_some() && self.auto_boot_disc && self.shell_ready_count < 240 {
             // During automatic boot sequence, let autoplay pulse click PLAY CD-I until launched or timeout
         } else {
             match self.input_device_mode {
