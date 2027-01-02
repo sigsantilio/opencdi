@@ -650,7 +650,12 @@ setloop   bsr getmap
           bne.s .free
           tst.w H_SYNC(a3)
           bpl bmode
-* the range counts at the play, not here (test title)
+          move.l H_SIZE(a3),d0
+          cmp.l R_D3(a5),d0
+          bcs illprm
+          cmp.l R_D4(a5),d0
+          bcs illprm
+* without a play the range counts at the next one, not here, and never with a count of 0 (test title)
 .free     move.l R_D3(a5),MD_STLOOP(a0)
           move.l R_D4(a5),MD_ENLOOP(a0)
           move.w R_D5+2(a5),MD_LPCNT(a0)
@@ -674,14 +679,12 @@ play      bsr getmap
           bra.s .fits
 .memory   move.l R_D4(a5),d0
           beq illprm
-          move.l MD_ENLOOP(a0),d2
-          bne.s .range
-          tst.l MD_STLOOP(a0)
+          tst.w MD_LPCNT(a0)
           beq.s .fits
-.range    cmp.l d0,d2
-          bhi illprm
-          cmp.l MD_STLOOP(a0),d2
-          bls illprm
+          cmp.l MD_STLOOP(a0),d0
+          bcs illprm
+          cmp.l MD_ENLOOP(a0),d0
+          bcs illprm
 * pages of still pictures: this hardware has the first one only
 .fits     tst.w H_AUD(a3)
           bne.s .sync
@@ -690,21 +693,9 @@ play      bsr getmap
           move.b MD_TYPE(a0),d0
           andi.b #$F0,d0
           bne illprm
-* errors of the original for the sound path: no such path, our own, one without a play
-.sync     move.w R_D6+2(a5),d0
-          bmi.s .alone
-          movea.l H_OTHER(a3),a4
-          tst.b H_PLAY(a4)
-          bne.s .alone
-          move.w #E_BPNUM,d1
-          cmpi.w #32,d0
-          bhs.s .err
-          cmp.w R_D0+2(a5),d0
-          beq bmode
-          move.w #E_PERMIT,d1
-.err      rts
-.alone    tst.b H_PLAY(a3)
-          beq.s .begin
+* the play in progress ends before the sound path is looked at (the test title with the original)
+.sync     tst.b H_PLAY(a3)
+          beq.s .path
           cmpa.l H_PD(a3),a1
           bne devbsy
           tst.w H_SYNC(a3)
@@ -714,6 +705,19 @@ play      bsr getmap
           bsr endplay
           move.w (sp)+,d7
           bsr mapadr
+* errors of the original for the sound path: no such path, our own, one without a play
+.path     move.w R_D6+2(a5),d0
+          bmi.s .begin
+          movea.l H_OTHER(a3),a4
+          tst.b H_PLAY(a4)
+          bne.s .begin
+          move.w #E_BPNUM,d1
+          cmpi.w #32,d0
+          bhs.s .err
+          cmp.w R_D0+2(a5),d0
+          beq bmode
+          move.w #E_PERMIT,d1
+.err      rts
 .begin    bsr ticking
           move.l a1,H_PD(a3)
           move.l a1,H_OWN(a3)
@@ -738,6 +742,8 @@ play      bsr getmap
           tst.l R_D4(a5)
           beq.s .from
           move.l R_D3(a5),d0
+          tst.w MD_LPCNT(a0)
+          beq.s .from
           cmp.l MD_STLOOP(a0),d0
           bhs.s .from
           move.l MD_STLOOP(a0),d0
@@ -818,13 +824,11 @@ selstrm   bsr getmap
           move.w d2,V_STREAM
           rts
 
-imgsize   bsr getmap
-          tst.b H_PLAY(a3)
-          beq.s .size
-          cmp.w H_MAP(a3),d7
-          beq bmode
+imgsize   tst.b H_PLAY(a3)
+          bne bmode
+          bsr getmap
 * any size, but only these rates (the test title, both boards)
-.size     move.b R_D5+3(a5),d5
+          move.b R_D5+3(a5),d5
           moveq #5,d2
 .rate     cmp.b sizerates(pc,d2.w),d5
           dbeq d2,.rate
@@ -835,17 +839,10 @@ imgsize   bsr getmap
 sizerates dc.b 23,24,25,28,29,30
 
 window    bsr getmap
-* the original refuses a scroll while an earlier change waits for the next picture (seen in three titles and in a test title)
-          tst.b R_D5+3(a5)
-          beq.s .size
-          tst.b H_PLAY(a3)
-          beq.s .size
-          tst.b S_PLACE(a2)
-          bne illprm
-.size     move.w R_D3(a5),d2
+          move.w R_D3(a5),d2
           move.w R_D4(a5),d3
           move.w MD_IMGSZ(a0),d4
-          bsr.s clip
+          bsr clip
           bne illprm
           move.w d2,d5
           move.w d3,d6
@@ -854,12 +851,20 @@ window    bsr getmap
           move.w R_D3+2(a5),d2
           move.w R_D4+2(a5),d3
           move.w MD_IMGSZ+2(a0),d4
-          bsr.s clip
+          bsr clip
           bne illprm
           move.w d2,d5
           move.w d3,d6
-          move.l d5,MD_DECOFF(a0)
-          move.l d6,MD_DECWIN(a0)
+          lea MD_DECOFF(a0),a0
+          move.l d5,d2
+          bsr far
+          bne illprm
+          lea MD_DECWIN-MD_DECOFF(a0),a0
+          move.l d6,d2
+          bsr far
+          bne illprm
+          move.l d6,(a0)
+          move.l d5,MD_DECOFF-MD_DECWIN(a0)
           move.l d6,R_D0(a5)
           move.l d5,R_D3(a5)
           moveq #1,d5
@@ -915,37 +920,58 @@ org       bsr getmap
           bra.s scroll
 pos       bsr getmap
           lea MD_SCROFF(a0),a0
+          move.l R_D3(a5),d2
+          bsr.s far
+          bne illprm
 scroll    bsr.s near
           move.l R_D3(a5),(a0)
 moved     tst.b S_STOP(a2)
-          bne.s kept
+          bne kept
           tst.b H_PLAY(a3)
           beq placenow
           moveq #W_MOVE,d0
-          bsr.s linger
+          bsr linger
           tst.w d5
-          beq.s placenow
+          beq placenow
           bra placelate
-* Green Book IX.8.2.3.1.16: with the scroll flag a move of less than 16 pixels and lines does not wait for the next picture; d5 = 0 for that
+* Green Book IX.4.4.3.1.4: a scroll of the map in play may change a position or size by less than 16 pixels or lines, d2 the new and (a0) the old pair in halves of them; not equal: too far (the test title, 90 calls on the original)
+far       moveq #0,d0
+          tst.b R_D5+3(a5)
+          beq.s .out
+          tst.b H_PLAY(a3)
+          beq.s .out
+          cmp.w H_MAP(a3),d7
+          bne.s .out
+          sub.w 2(a0),d2
+          bsr.s step
+          bcc.s .no
+          swap d2
+          sub.w (a0),d2
+          bsr.s step
+          bcs.s .out
+.no       moveq #1,d0
+.out      tst.w d0
+          rts
+step      addi.w #31,d2
+          cmpi.w #63,d2
+          rts
+* Green Book IX.8.2.3.1.16: with the scroll flag such a move does not wait for the next picture; d5 = 0 for that
 near      moveq #1,d5
           tst.b R_D5+3(a5)
           beq.s .out
           move.w R_D3(a5),d2
           sub.w (a0),d2
-          bsr.s .small
+          bsr.s step
           bcc.s .out
           move.w R_D3+2(a5),d2
           sub.w 2(a0),d2
-          bsr.s .small
+          bsr.s step
           bcc.s .out
           moveq #0,d5
 .out      rts
-.small    addi.w #15,d2
-          cmpi.w #31,d2
-          rts
 show      st H_SHOWN(a3)
           moveq #W_SHOW,d0
-          bsr.s linger
+          bsr linger
           tst.b S_STOP(a2)
           beq.s placelate
           tst.b H_ON(a3)
@@ -977,14 +1003,14 @@ linger    move.w #PERLINE,d1
 
 * while pictures come the new values count from the next one
 placelate tst.b S_STOP(a2)
-          bne.s kept
+          bne kept
           tst.b H_PLAY(a3)
           beq placenow
           move.b H_PAUS(a3),d0
           or.b H_FRZ(a3),d0
           bne.s placenow
           tst.b H_START(a3)
-          beq.s placenow
+          beq placenow
           st S_PLACE(a2)
           moveq #0,d1
           rts
@@ -1803,6 +1829,7 @@ feed      tst.b H_PLAY(a3)
           bsr playmap
           move.l H_SIZE(a3),d1
           move.l MD_ENLOOP(a0),d2
+          tst.w MD_LPCNT(a0)
           beq.s .end
           cmp.l d2,d1
           bls.s .end
