@@ -87,7 +87,7 @@ pub struct Ciap {
     pub audio_wait: u8, // sector periods until the next audio-done step
     pub audio_next: usize, // audio buffer the next step looks at first
     pub audio_coding: [u8; 2], // coding captured from ASHDW when the CPU queued each buffer
-    pub event_armed: bool, // APCR 0x20 written while a buffer was queued
+    pub event_armed: bool, // APCR 0x20 written while a buffer was queued or sounding
     pub asel: bool, // CCR 0x0008: chip plays audio sectors of the TACS channels until CCR 0x0100
     pub selecting: bool, // file and channel selection, in effect from the second sector after CCR 0x0008
     pub audio_buffers: u64,
@@ -249,16 +249,16 @@ impl Ciap {
             // Play control: 0x140 starts CPU-fed playback, which ends by itself once nothing is queued.
             REG_APCR => {
                 self.set(REG_APCR, value);
-                let queued = self.reg(REG_BMAN) & 0x03 != 0;
+                let busy = self.audio_playing || self.reg(REG_BMAN) & 0x03 != 0;
                 match value {
                     0x0140 if !self.audio_playing => (self.audio_playing, self.audio_wait) = (true, 1),
-                    // Audio event: 0xA0 at once (queued buffers still play out), 0x20 at once only when nothing is queued.
-                    0x0020 | 0x00A0 if value == 0x00A0 || !queued => {
+                    // Audio event: 0xA0 at once (queued buffers still play out), 0x20 at once only when nothing is queued or sounding.
+                    0x0020 | 0x00A0 if value == 0x00A0 || !busy => {
                         self.set(REG_ISR, self.reg(REG_ISR) | ISR_AUDIO_EVENT);
                         self.set(REG_ASTAT, self.reg(REG_ASTAT) | 0x80);
                         self.event_armed = false;
                     }
-                    // 0x20 with a buffer queued: the event follows once the queue has played out.
+                    // 0x20 with a buffer queued or sounding: the event follows once the last one has played out.
                     0x0020 => self.event_armed = true,
                     0x0140 => {}
                     0x0006 | 0x0040 | 0x0101 | 0x0142 | 0x0200 => {
@@ -549,7 +549,7 @@ impl Ciap {
         let first = self.audio_next & 1;
         let pick = [first, first ^ 1].into_iter().find(|&i| bman & (1 << i) != 0);
         let Some(i) = pick else {
-            self.audio_playing = false;
+            (self.audio_playing, self.audio_next) = (false, 0);
             if std::mem::take(&mut self.event_armed) {
                 self.set(REG_ISR, self.reg(REG_ISR) | ISR_AUDIO_EVENT);
                 self.set(REG_ASTAT, self.reg(REG_ASTAT) | 0x80);
@@ -760,6 +760,28 @@ mod tests {
         c.write_reg(REG_APCR, 0x20, 0);
         assert_eq!(c.peek_reg(REG_ISR) & ISR_AUDIO_EVENT, ISR_AUDIO_EVENT);
         assert!(audio.total_sectors_decoded == 2);
+    }
+
+    #[test]
+    fn a_second_sound_waits_for_the_first_and_starts_with_buffer_0() {
+        let mut c = Ciap::default();
+        let mut audio = CdiAudio::new();
+        let period = crate::mcd212::VideoMode::Pal.cycles_per_sector();
+        c.write_reg(REG_ASHDW, 0x1800, 0);
+        c.write_reg(REG_BMAN, 0x01, 0);
+        c.write_reg(REG_APCR, 0x140, 0);
+        c.tick(period, period, &mut None, &mut audio);
+        // The only buffer was handed back but still sounds: no event yet.
+        assert_eq!(c.peek_reg(REG_BMAN) & 3, 0);
+        c.write_reg(REG_APCR, 0x20, 0);
+        assert_eq!(c.peek_reg(REG_ISR) & ISR_AUDIO_EVENT, 0);
+        c.tick(period * 8, period, &mut None, &mut audio);
+        assert!(!c.audio_playing && c.peek_reg(REG_ISR) & ISR_AUDIO_EVENT != 0);
+        // The next sound plays buffer 0 first even when both are queued.
+        c.write_reg(REG_BMAN, 0x03, 0);
+        c.write_reg(REG_APCR, 0x140, 0);
+        c.tick(period, period, &mut None, &mut audio);
+        assert_eq!(c.peek_reg(REG_BMAN) & 3, 2);
     }
 
     #[test]
