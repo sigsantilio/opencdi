@@ -840,7 +840,11 @@ impl Kernel {
                 let walked = Self::walked(h, f.addr, f.len);
                 self.extra_lines += match (h.read_u32(r.a[0]) >> 28, f.run.0) {
                     (0, _) => 11,
-                    (_, 0) => n / 9,
+                    // a hidden table takes a fixed time and some for each entry
+                    (_, 0) if self.cart.is_some() => (3300 + 52 * n + 130 * n.saturating_sub(151)) / 1000,
+                    (_, 0) => (4900 + 46 * n) / 1000,
+                    // one entry at the start of a table takes 5 lines less than further on
+                    _ if (start, n) == (0, 1) => 3 + walked / 6,
                     // 142 to 148 lines for all 282 entries, writes of up to 151 follow the rule without the last part
                     (_, _) if (100..300).contains(&f.len) => 6 + walked / 6 + n / 12 + n.saturating_sub(151) * 45 / 100,
                     _ => 8 + walked / 6 + n / 12,
