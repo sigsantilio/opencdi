@@ -802,7 +802,7 @@ impl Kernel {
                     0x11 => if cart { 6 } else { 8 },
                     // 14 lines for one word, 34 for 144, 37 for 160, 44 to 48 for 240
                     // DC_PRdLCT takes time by the words it reads
-                    0x1B => 11 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x1000) * 87 / 1000,
+                    0x1B => 2 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x1000) * 87 / 1000,
                     // DC_PWrLCT takes time by its rows and by its words
                     0x1C => {
                         let rows = (r.d[6] & 0xFFFF).min(0x800);
