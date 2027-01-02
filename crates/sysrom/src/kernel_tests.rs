@@ -1456,6 +1456,45 @@ fn a_title_goes_on_four_lines_after_its_system_process_waits() {
 }
 
 #[test]
+fn with_a_cartridge_a_computing_title_goes_on_a_fixed_time_after_its_system_process_waits() {
+    for left in [0, 3] {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let ci = k.cur.unwrap();
+        (k.cost, k.cart, k.video_held) = (true, Some(Default::default()), Some(ci));
+        let mut helper = k.procs[ci].as_ref().unwrap().clone();
+        helper.sysnum = true;
+        let (w, line, now) = (k.procs.len(), h.cycles_per_line() as u64, h.cycles());
+        // what is left of the interrupt's time does not count
+        k.procs[ci].as_mut().unwrap().state = if left > 0 { State::Delay(now + left * line) } else { State::Ready };
+        k.procs.push(Some(helper));
+        k.cur = Some(w);
+        let r = k.procs[w].as_ref().unwrap().regs;
+        k.finish(&mut h, w, 0x53, 4, r, Out::Block(State::Event { id: 1, min: 1, max: 1 }));
+        assert!(k.procs[ci].as_ref().unwrap().state == State::Delay(now + 58 * line / 10));
+    }
+}
+
+#[test]
+fn a_system_alarm_that_still_runs_puts_off_the_display_interrupt() {
+    // lines to the display's process, and to the program the alarm stopped, for an alarm that many lines before the interrupt
+    let due = |before: u64| {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let (ci, line) = (k.cur.unwrap(), h.cycles_per_line() as u64);
+        (k.cost, k.cart, k.alarm_held, k.cur) = (true, Some(Default::default()), Some(ci), None);
+        k.alarm_until = (h.cycles() + 27 * line).saturating_sub(before * line);
+        k.procs[ci].as_mut().unwrap().state = State::Delay(h.cycles() + line);
+        k.video_isr_start(&mut h);
+        let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("the program does not wait") };
+        ((k.video_due.unwrap() - h.cycles()) / line, (t - h.cycles()) / line)
+    };
+    let (usual, near) = (due(40), due(6));
+    assert_eq!(near.0 - usual.0, 16);
+    assert!(near.1 >= usual.1 + 15, "{usual:?} {near:?}");
+}
+
+#[test]
 fn a_call_in_progress_loses_the_time_of_a_system_process_too() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);

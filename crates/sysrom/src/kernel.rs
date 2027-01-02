@@ -65,6 +65,8 @@ const DISPLAY_ROUTINE_LINES: u64 = 11;
 const ALARM_ROUTINE_CALL_LINES: u64 = 20;
 // 27 lines with a cartridge, the tick included
 const ALARM_ROUTINE_LINES_CART: u64 = 27;
+// a display interrupt's process starts this long after an alarm that is still running, and its own time
+const ALARM_ROUTINE_RUN_LINES: u64 = 22;
 // 20.5 lines from the running title, the tick and the routine's one driver call (2 lines) included; with a cartridge 21
 const ALARM_COMPUTE_TENTHS: u64 = 185;
 const ALARM_COMPUTE_LINES_CART: u64 = 21;
@@ -96,6 +98,8 @@ const SYS_WAIT_TENTHS: u64 = 38;
 const SYS_WAIT_CALL_TENTHS: u64 = 60;
 // The title's call returns 4 lines after the process waits again, 6 with the value above
 const SYS_WAIT_LINES_CART: u64 = 3;
+// a computing program goes on this long after the process waits again, however long it worked
+const SYS_WAIT_COMPUTE_TENTHS_CART: u64 = 58;
 // The title goes on 14 lines after the edge that ends its sleep on the 220, 13 on the 490 and with a cartridge
 const SLEEP_WAKE_LINES: u64 = 14;
 const SLEEP_ALARM_LINES: u64 = 9;
@@ -312,6 +316,8 @@ pub struct Kernel {
     // Disc sectors delivered since the last scanline.
     // The process an interrupt routine took the CPU from.
     pub stolen: Option<usize>,
+    // the computing program the last alarm routine stopped
+    pub alarm_held: Option<usize>,
     pub cart: Option<crate::cart::Cart>,
 }
 
@@ -402,6 +408,7 @@ impl Kernel {
             alarm_runs: false,
             last_tick: 0,
             stolen: None,
+            alarm_held: None,
             cart: None,
         }
     }
@@ -510,6 +517,12 @@ impl Kernel {
                 if self.cost && tenths > 0 {
                     let (now, line) = (h.cycles(), h.cycles_per_line() as u64);
                     let own = tenths == SYS_WAIT_TENTHS;
+                    // not for a title with its own F$Event routine (Lucky Luke)
+                    let after = if tenths == SYS_WAIT_LINES_CART * 10 && !self.has_hook(h) { self.video_held } else { None };
+                    if let Some(q) = after.and_then(|c| self.procs[c].as_mut()).filter(|q| h.read_u16(q.regs.pc.wrapping_sub(4)) & 0xFFF0 != 0x4E40 && matches!(q.state, State::Ready | State::Delay(_))) {
+                        q.state = State::Delay(now + SYS_WAIT_COMPUTE_TENTHS_CART * line / 10);
+                        return self.schedule(h);
+                    }
                     for q in self.procs.iter_mut().flatten().filter(|q| !q.sysnum) {
                         let in_call = own && h.read_u16(q.regs.pc.wrapping_sub(4)) & 0xFFF0 == 0x4E40;
                         let add = if in_call { SYS_WAIT_CALL_TENTHS } else { tenths } * line / 10;
@@ -1632,8 +1645,12 @@ impl Kernel {
             let title = self.cur.filter(|&c| self.procs[c].as_ref().is_some_and(|p| !p.sysnum));
             if self.start_alarm_routine(h, &image) {
                 self.alarm_in_display_wait(h);
+                self.alarm_held = None;
                 self.alarm_until = h.cycles() + ALARM_ROUTINE_LINES_CART * h.cycles_per_line() as u64;
+                // a program the display interrupt stopped while it computed loses the time of computing, not of a call
+                let computing = self.video_held.filter(|&c| self.cart.is_some() && self.cost && title.is_none() && self.procs[c].as_ref().is_some_and(|p| matches!(p.state, State::Delay(_)) && h.read_u16(p.regs.pc.wrapping_sub(4)) & 0xFFF0 != 0x4E40));
                 match title {
+                    None if computing.is_some() => self.extend_delays_cycles((ALARM_COMPUTE_LINES_CART * 10 - self.sys_tick_tenths()) * h.cycles_per_line() as u64 / 10),
                     None => self.extend_delays_cycles((if self.cart.is_some() { ALARM_ROUTINE_LINES_CART + h.mono4() as u64 } else { ALARM_ROUTINE_CALL_LINES } * 10 - self.sys_tick_tenths()) * h.cycles_per_line() as u64 / 10),
                     Some(c) if self.cost => {
                         if let Some(p) = self.procs[c].as_mut().filter(|p| p.state == State::Ready) {
@@ -1641,6 +1658,7 @@ impl Kernel {
                             if self.busy == Some(c) {
                                 self.busy = None;
                             }
+                            self.alarm_held = Some(c);
                         }
                     }
                     _ => {}
@@ -1715,13 +1733,15 @@ impl Kernel {
             None => 0,
         };
         self.video_due = Some(h.cycles() + (if hook && (sys || busy_hook) { SYS_HOOK_LINES } else if hook { IDLE_HOOK_LINES } else { VIDEO_WAKE_LINES } * 10 + music) * h.cycles_per_line() as u64 / 10);
+        let alarm_left = (self.alarm_until.saturating_sub((ALARM_ROUTINE_LINES_CART - ALARM_ROUTINE_RUN_LINES) * h.cycles_per_line() as u64)).saturating_sub(h.cycles());
         // The title's routine waits for the end of a clock tick that began up to 2 lines before the display interrupt
         let tick_left = (HOOK_TICK_LINES * h.cycles_per_line() as u64).saturating_sub(h.cycles().saturating_sub(self.boot_tick) % Self::tick_cycles(h));
-        self.video_due = self.video_due.map(|d| d + if self.cost && busy_hook { tick_left } else { 0 });
+        self.video_due = self.video_due.map(|d| d + if self.cost && busy_hook && alarm_left == 0 { tick_left } else { 0 });
+        self.video_due = self.video_due.map(|d| d + if self.cost { alarm_left } else { 0 });
         // A tick just before the display interrupt is not a call; the program loses both times and no more
-        if let Some(c) = self.stolen.filter(|_| self.cur.is_none()) {
+        if let Some(c) = self.stolen.filter(|_| self.cur.is_none()).or(self.alarm_held.filter(|_| self.cost && alarm_left > 0 && (self.cur.is_none() || self.cur == Some(crate::sysstate::SYS_PID)))) {
             if let Some(State::Delay(t)) = self.procs[c].as_mut().filter(|p| !p.sysnum && !p.regs.sup).map(|p| &mut p.state) {
-                *t = (*t).max(h.cycles()) + isr * h.cycles_per_line() as u64;
+                *t = (*t).max(h.cycles() + alarm_left) + isr * h.cycles_per_line() as u64;
                 self.busy = None;
                 self.video_held = Some(c).filter(|_| self.cart.is_some() || self.in_tick(h));
                 return;
