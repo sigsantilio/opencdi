@@ -42,6 +42,7 @@ pub struct Ikat {
     pub pointer: (i32, i32, u8), // host pointer: x 0..767, y 0..559, buttons (1, 2, 4 = third button)
     pub loud: Loud,
     pub trace: bool,
+    pub pushed: (i32, i32), // moves past the edge while reports are off, for the built-in system
     reported: Option<(i32, i32)>, // position the driver last learned from a report; None until an absolute one
 }
 
@@ -62,6 +63,7 @@ impl Default for Ikat {
             pointer: (384, 280, 0),
             loud: Loud::default(),
             trace: false,
+            pushed: (0, 0),
             reported: None,
         }
     }
@@ -148,6 +150,9 @@ impl Ikat {
 
     /// A move the host position could not follow (held against its edge); the title's own position may be elsewhere, so it still goes out as a relative report.
     pub fn push_pointer(&mut self, dx: i32, dy: i32) {
+        if self.imr & pending_bit(1) == 0 {
+            self.pushed = ((self.pushed.0 + dx).clamp(-767, 767), (self.pushed.1 + dy).clamp(-559, 559));
+        }
         if (dx, dy) == (0, 0) || self.imr & pending_bit(1) == 0 || self.reported.is_none() {
             return;
         }
@@ -383,7 +388,7 @@ impl Ikat {
 }
 
 opencdi::impl_state!(Port { cmd, reply, len } skip {});
-opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { door_open, drive_busy, drive_event, loud, trace, reported });
+opencdi::impl_state!(Ikat { mode, imr, ports, keyboard_enabled, pal, disc_present, pointer, toc_reply, reset_request } skip { door_open, drive_busy, drive_event, loud, trace, pushed, reported });
 
 #[cfg(test)]
 mod tests {

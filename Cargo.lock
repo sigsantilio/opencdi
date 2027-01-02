@@ -1543,6 +1543,7 @@ dependencies = [
  "png",
  "rfd",
  "softbuffer",
+ "sysrom",
  "winit",
  "winres",
 ]
@@ -2082,6 +2083,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "sysrom"
+version = "0.1.0"
+dependencies = [
+ "m68k",
 ]
 
 [[package]]

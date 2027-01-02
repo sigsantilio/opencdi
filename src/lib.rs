@@ -22,6 +22,8 @@ pub mod os9_trace;
 pub mod savestate;
 pub mod scc_timer;
 pub mod slave;
+#[cfg(feature = "sysrom")]
+pub mod sysrom_host;
 pub mod tap;
 #[cfg(feature = "host")]
 pub mod updater;

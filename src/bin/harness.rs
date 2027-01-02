@@ -44,8 +44,24 @@ fn dump_ppm(fb: &[u32], path: &str) {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: harness <bios.rom> <disc|none> <frames> [--dvc <rom>] [--video-levels full|studio] [--ppm <out.ppm>] [--ntsc] [--autoplay [--print-autoplay-script]] [--input <script|@file>] [--sample <n> [--sample-audio]] [--dump-every <n> <prefix>] [--roundtrip <frame>] [--counters] [--idle-pc <hex>] [--board mono1|mono4] [--audio-out <file.s16>] [--nvram-out <file>]");
+    eprintln!("usage: harness <bios.rom> <disc|none> <frames> [--dvc <rom>|builtin] [--video-levels full|studio] [--ppm <out.ppm>] [--ntsc] [--autoplay [--print-autoplay-script]] [--input <script|@file>] [--sample <n> [--sample-audio]] [--dump-every <n> <prefix>] [--roundtrip <frame> [--roundtrip-fresh]] [--counters] [--idle-pc <hex>] [--board mono1|mono4] [--audio-out <file.s16>] [--nvram-out <file>]");
     std::process::exit(2);
+}
+
+#[cfg(feature = "sysrom")]
+fn boot_sysrom(m: &mut Machine, bios: &str, board: BoardKind) -> bool {
+    if bios != "sysrom" {
+        return false;
+    }
+    m.sys_start_field = std::env::var("CDI_SYSROM_START_FIELD").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    m.load_sysrom(board).expect("built-in system software");
+    eprintln!("system software: sysrom (no ROM image)");
+    true
+}
+
+#[cfg(not(feature = "sysrom"))]
+fn boot_sysrom(_m: &mut Machine, _bios: &str, _board: BoardKind) -> bool {
+    false
 }
 
 fn main() {
@@ -65,6 +81,7 @@ fn main() {
     let mut sample_audio = false;
     let mut dump: Option<(u64, String)> = None;
     let mut roundtrip: Option<u64> = None;
+    let mut roundtrip_fresh = false;
     let mut counters = false;
     let mut board: Option<BoardKind> = None;
     let mut idle_pc: Option<u32> = None;
@@ -97,6 +114,7 @@ fn main() {
             "--input" => { i += 1; input = Some(a.get(i).cloned().unwrap_or_else(|| usage())); }
             "--sample" => { i += 1; sample = a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()); }
             "--sample-audio" => sample_audio = true,
+            "--roundtrip-fresh" => roundtrip_fresh = true,
             "--roundtrip" => { i += 1; roundtrip = Some(a.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())); }
             "--dump-every" => {
                 let n = a.get(i + 1).and_then(|s| s.parse().ok()).filter(|&n: &u64| n > 0).unwrap_or_else(|| usage());
@@ -107,7 +125,7 @@ fn main() {
         }
         i += 1;
     }
-    if (print_script && !autoplay) || (autoplay && input.is_some()) || (sample_audio && sample == 0) || roundtrip.is_some_and(|n| n >= frames) {
+    if (print_script && !autoplay) || (autoplay && input.is_some()) || (sample_audio && sample == 0) || roundtrip.is_some_and(|n| n >= frames) || (roundtrip_fresh && roundtrip.is_none()) {
         usage();
     }
     let mut player = input.map(|s| {
@@ -119,22 +137,36 @@ fn main() {
     });
     let mut recorded: Vec<Event> = Vec::new();
 
-    let mut m = Machine::new();
-    let report = m.load_bios(bios).unwrap_or_else(|e| panic!("load bios {}: {}", bios, e));
-    eprintln!("bios {}: {}", report.status, report.message);
-    if let Some(b) = board {
-        m.bus.set_board(b);
-    }
-    eprintln!("board {:?}", m.bus.board);
-    if let Some(p) = dvc {
-        let report = m.load_dvc(p).unwrap_or_else(|e| panic!("load dvc {}: {}", p, e));
-        eprintln!("dvc {}: {}", report.status, report.message);
-    }
-    if disc != "none" {
-        m.load_disc(disc).expect("load disc");
-    }
-    m.set_video_mode(if ntsc { VideoMode::Ntsc } else { VideoMode::Pal });
-    m.reset();
+    // Builds the machine the same way each time; `log` is off for the second one of --roundtrip-fresh.
+    let build = |log: &dyn Fn(String)| -> Machine {
+        let mut m = Machine::new();
+        if !boot_sysrom(&mut m, bios, board.unwrap_or(BoardKind::Mono1)) {
+            let report = m.load_bios(bios).unwrap_or_else(|e| panic!("load bios {}: {}", bios, e));
+            log(format!("bios {}: {}", report.status, report.message));
+        }
+        if let Some(b) = board {
+            m.bus.set_board(b);
+        }
+        log(format!("board {:?}", m.bus.board));
+        if dvc.is_some_and(|p| p == "builtin") {
+            #[cfg(not(feature = "sysrom"))]
+            panic!("--dvc builtin needs the sysrom feature");
+            #[cfg(feature = "sysrom")]
+            m.fit_dvc_generated();
+            log("dvc: generated cartridge ROM".into());
+        } else if let Some(p) = dvc {
+            let report = m.load_dvc(p).unwrap_or_else(|e| panic!("load dvc {}: {}", p, e));
+            log(format!("dvc {}: {}", report.status, report.message));
+        }
+        if disc != "none" {
+            m.load_disc(disc).expect("load disc");
+        }
+        m.set_video_mode(if ntsc { VideoMode::Ntsc } else { VideoMode::Pal });
+        m.reset();
+        m
+    };
+    let mut fresh = roundtrip_fresh.then(|| build(&|_| {}));
+    let mut m = build(&|t| eprintln!("{}", t));
 
     let mut video_all = FNV_OFFSET;
     let mut audio_all = FNV_OFFSET;
@@ -237,6 +269,9 @@ fn main() {
             match pass_a {
                 None => {
                     pass_a = Some(now);
+                    if let Some(f) = fresh.take() {
+                        m = f;
+                    }
                     m.load_state(buf).expect("load_state");
                     let mut again = Vec::new();
                     m.save_state(&[], &mut again);
@@ -277,6 +312,10 @@ fn main() {
             eprintln!("cannot write nvram {}: {}", p, e);
             std::process::exit(1);
         }
+    }
+    #[cfg(feature = "sysrom")]
+    if let Some(dump) = m.sysrom.as_ref().and_then(|k| k.debug_dump()) {
+        eprint!("{}", dump);
     }
     println!(
         "\nHARNESS frames={} pc={:08x} nonblack={} video_last={:016x} video_all={:016x} audio={:016x} audio_samples={} audio_nonzero={}",

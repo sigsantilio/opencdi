@@ -434,11 +434,27 @@ fn dvc_fits(p: &std::path::Path, board: BoardKind) -> bool {
 
 // Cartridge for the board: --dvc, the saved choice for that board, then the board's own file names.
 fn resolve_dvc(board: BoardKind, arg: Option<&std::path::Path>) -> Option<PathBuf> {
+    if arg == Some(std::path::Path::new("builtin")) {
+        return None;
+    }
     arg.map(PathBuf::from)
         .into_iter()
         .chain(opencdi::frontend::load_saved_dvc(board))
         .find(|p| dvc_fits(p, board))
         .or_else(|| find_dvc_rom(board))
+}
+
+#[cfg(not(feature = "sysrom"))]
+fn fit_builtin_dvc(_m: &mut Machine) -> bool {
+    false
+}
+
+// Without a cartridge ROM file: the generated one, for a player's system ROM and the built-in system software alike.
+#[cfg(feature = "sysrom")]
+fn fit_builtin_dvc(m: &mut Machine) -> bool {
+    m.fit_dvc_generated();
+    info!("Digital Video Cartridge fitted with the generated ROM (no cartridge ROM file)");
+    true
 }
 
 // Fits a cartridge ROM and logs the check verdict: refused images say so, unknown ones warn.
@@ -591,6 +607,26 @@ fn first_positional(args: &[String]) -> Option<String> {
     None
 }
 
+#[cfg(feature = "sysrom")]
+fn sysrom_requested(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--sysrom")
+}
+
+#[cfg(not(feature = "sysrom"))]
+fn sysrom_requested(_args: &[String]) -> bool {
+    false
+}
+
+#[cfg(feature = "sysrom")]
+fn boot_sysrom(m: &mut Machine, board: BoardKind) {
+    m.sys_start_field = std::env::var("CDI_SYSROM_START_FIELD").ok().and_then(|v| v.parse().ok()).unwrap_or(515);
+    m.load_sysrom(board).expect("built-in system software");
+    info!("System software: sysrom (no ROM image)");
+}
+
+#[cfg(not(feature = "sysrom"))]
+fn boot_sysrom(_m: &mut Machine, _board: BoardKind) {}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[allow(unused_mut)]
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -617,6 +653,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if help {
         print!("{}", USAGE);
+        #[cfg(feature = "sysrom")]
+        println!("  --sysrom                 Use the built-in system software (no BIOS file); needs a disc");
+        #[cfg(feature = "sysrom")]
+        println!("  --dvc builtin            Use the generated cartridge ROM even when a cartridge ROM file is found");
         return Ok(());
     }
     // --recent alone lists the recent disc images; --recent <n> boots number n
@@ -673,14 +713,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 1. Load BIOS ROM (CLI --rom, saved config, auto-detect, or interactive guide)
-    let bios_path = match resolve_or_guide_bios(rom_arg.clone()) {
-        Some(path) => path,
-        None => {
-            info!("OpenCDi exit: no system BIOS selected.");
-            std::process::exit(0);
+    let use_sysrom = sysrom_requested(&args);
+    let bios_path = if use_sysrom {
+        PathBuf::from("sysrom")
+    } else {
+        match resolve_or_guide_bios(rom_arg.clone()) {
+            Some(path) => path,
+            None => {
+                info!("OpenCDi exit: no system BIOS selected.");
+                std::process::exit(0);
+            }
         }
     };
-    let bios_report = match m.load_bios(&bios_path) {
+    let bios_report = if use_sysrom {
+        boot_sysrom(&mut m, board.unwrap_or(BoardKind::Mono1));
+        None
+    } else { match m.load_bios(&bios_path) {
         Ok(r) if r.status == bios::Status::Ok => {
             info!("Loaded system BIOS from {:?}: {}", bios_path, r.message);
             Some(r)
@@ -694,14 +742,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("Cannot use system BIOS {:?}: {}", bios_path, e);
             std::process::exit(1);
         }
-    };
+    } };
 
     let detected_board = if bios_report.as_ref().map_or(false, |r| r.board == Some(bios::Board::Mono4)) {
         Some(BoardKind::Mono4)
     } else {
         Some(BoardKind::Mono1)
     };
-    if let Some(b) = board.or(detected_board) {
+    if let Some(b) = board.or(detected_board).filter(|_| !use_sysrom) {
         m.bus.set_board(b);
     }
     let available_bioses = find_all_available_bioses();
@@ -747,7 +795,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 info!("Loaded Digital Video Cartridge (DVC) ROM from {:?}", dvc_path);
                 resolved_dvc_path = Some(dvc_path);
             }
-        } else {
+        } else if !fit_builtin_dvc(&mut m) {
             info!("No DVC ROM for the {:?} board found: booting in Base CD-i mode (MPEG video disabled).", m.bus.board);
         }
     } else {
@@ -852,7 +900,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
         })
         .unwrap_or_else(load_scanlines_mode);
-    let auto_boot_disc = !has_flag("--no-autoplay") && load_bool_preference("auto_boot_disc", true);
+    let auto_boot_disc = !has_flag("--no-autoplay") && !use_sysrom && load_bool_preference("auto_boot_disc", true);
     let auto_update = load_bool_preference("auto_update", true);
     let skip_startup_update = has_flag("--no-auto-update") || max_frames.is_some();
     #[cfg(target_os = "windows")]
@@ -1490,6 +1538,8 @@ impl App {
                 if load_dvc_logged(&mut self.m, &dvc_p) {
                     self.dvc_path = Some(dvc_p);
                 }
+            } else {
+                fit_builtin_dvc(&mut self.m);
             }
         }
 
@@ -1797,6 +1847,9 @@ impl App {
                                         #[cfg(target_os = "windows")]
                                         gui::update_dvc_menu(true);
                                     }
+                                } else if fit_builtin_dvc(&mut self.m) {
+                                    #[cfg(target_os = "windows")]
+                                    gui::update_dvc_menu(true);
                                 }
                             }
 
@@ -2078,6 +2131,9 @@ impl App {
                                 #[cfg(target_os = "windows")]
                                 gui::update_dvc_menu(true);
                             }
+                        } else if fit_builtin_dvc(&mut self.m) {
+                            #[cfg(target_os = "windows")]
+                            gui::update_dvc_menu(true);
                         } else {
                             error!("Cannot enable DVC: no cartridge ROM for the {:?} board in dvc/, bios/, or root directory", self.m.bus.board);
                         }
