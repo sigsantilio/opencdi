@@ -38,6 +38,7 @@ C_PLAY    equ $08
 C_PAUSE   equ $10
 C_CONT    equ $20
 C_STOP    equ $80
+C_DECODE  equ $1000
 C_DMA     equ $8000
 A_STOP    equ 1
 A_ARM     equ 2
@@ -730,6 +731,8 @@ play      bsr getmap
           move.w MD_STREAM(a0),V_STREAM
           clr.b S_STOP(a2)
           bsr fit
+* decoding goes on before the play starts: with no data for three fields the chip shows the first picture
+          move.w #C_DECODE,V_CMD
           bsr place
 * the original asks for its picture memory at a play that finds none held, 5 lines (call logs, 20 plays)
           moveq #W_PLAY,d0
@@ -1305,6 +1308,7 @@ next      tst.b H_PLAY(a3)
 jump      move.w #C_STOP,V_CMD
           bsr nofeed
           move.w #$0F2F,V_IER
+          move.w #C_DECODE,V_CMD
           move.l R_A1(a5),d0
           tst.l H_SIZE(a3)
           beq.s .set
@@ -1591,8 +1595,10 @@ pictures  moveq #0,d4
 .shown    tst.b H_DRAIN(a3)
           bne.s .field
           move.w #$072F,V_IER
-.field
-          clr.b H_BUSY(a3)
+.field    tst.b H_START(a3)
+          bne.s .begun
+          bsr ahead
+.begun    clr.b H_BUSY(a3)
           moveq #0,d0
           move.w S_WAKE(a2),d0
           beq.s .seen
@@ -1642,6 +1648,19 @@ bits      dc.w 4,EV_PIC,2,EV_GOP,1,EV_SOS,8,EV_LPD,$200,EV_EOS,$400,EV_EOI,$20,E
 newsize   bsr playmap
           moveq #0,d0
           move.w V_TCHM,d1
+* the chip showed the first picture by itself: the play starts with the next one
+ahead     moveq #$0F,d0
+          and.w V_PRPA,d0
+          subq.w #1,d0
+          cmpi.w #4,d0
+          bhi.s .out
+          add.w d0,d0
+          move.w periods(pc,d0.w),d0
+          add.l d0,H_PTS(a3)
+.out      rts
+* a picture's time at 22.5 kHz for 23.976, 24, 25, 29.97 and 30 pictures a second
+periods   dc.w 938,938,900,751,750
+
           move.w d1,d2
           lsr.w #6,d1
           andi.w #$1F,d1
