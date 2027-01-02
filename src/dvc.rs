@@ -554,6 +554,7 @@ pub struct Dvc {
     // Register files (256 bytes each)
     pub fma_regs: Box<[u8; 256]>,
     pub fmv_regs: Box<[u8; 256]>,
+    pub clock_half: u8, // half of the IMPEG clock read last with the other one still to come, 0 for none; not saved
     pub impeg: bool, // IMPEG cartridge on the Mono-IV board: extra register windows below
     pub impeg_regs: Box<[u8; 0x300]>, // 0xE04100-0xE043FF on IMPEG (data port and audio block); fixed size, so a state cannot load it short
     pub impeg_fw: Vec<u8>, // 0xE04800-0xE07FFF on IMPEG: firmware windows, plain RAM, never run (not saved: nothing reads it back)
@@ -667,6 +668,7 @@ impl Dvc {
 
             fma_regs: vec![0u8; 256].into_boxed_slice().try_into().unwrap(),
             fmv_regs: vec![0u8; 256].into_boxed_slice().try_into().unwrap(),
+            clock_half: 0,
             impeg: false,
             impeg_regs: Box::new([0; 0x300]),
             impeg_fw: vec![0; 0x3800],
@@ -1092,10 +1094,23 @@ impl Dvc {
         if offset == 0x24 {
             self.set_fma_word(0x24, 0x0004); // HF2 flag ready
         }
-        if offset == 0x10 {
+        // The clock is read in two halves: IMPEG takes both at the low half, which its driver reads first, VMPEG at the high half.
+        // A long read takes the high half first on both, so the half read first takes the pair.
+        let latch = match (self.impeg, offset) {
+            (false, _) => offset == 0x10,
+            (true, 0x10 | 0x12) => {
+                let second = self.clock_half != 0 && self.clock_half != offset as u8;
+                self.clock_half = if second { 0 } else { offset as u8 };
+                !second
+            }
+            _ => false,
+        };
+        if latch {
             self.set_fma_word(0x12, self.dclk as u16);
         }
-        self.set_fma_word(0x10, (self.dclk >> 16) as u16);
+        if latch || !self.impeg {
+            self.set_fma_word(0x10, (self.dclk >> 16) as u16);
+        }
         let stream = self.get_fma_word(FMA_STREAM) & 0xF;
         self.set_fma_word(0x0A, stream);
         if self.audio_enabled {
@@ -1152,7 +1167,7 @@ impl Dvc {
 
     fn impeg_audio_read(&mut self, off: usize) -> u8 {
         let Some(r) = Self::impeg_audio_reg(off) else { return self.impeg_regs[0x100 + off] };
-        self.refresh_fma_dynamic(r);
+        self.refresh_fma_dynamic(r + (off & 1));
         let mut w = self.get_fma_word(r);
         if r == FMA_ISR {
             w = Self::impeg_bits_from(w);
@@ -2180,6 +2195,7 @@ opencdi::impl_state!(Dvc {
     underflow_count, fma_started, fma_tick_accum, fma_pending, fma_last_header, has_valid_frame,
     impeg_regs, impeg_pio, impeg_hi_valid,
 } skip {
+    clock_half,
     rom, impeg, impeg_fw, impeg_ivec_zero_logged, cpu_hz, audio_stopped, dsp_att,
 });
 
@@ -2986,6 +3002,27 @@ mod trick_and_sync_tests {
         d.reset();
         assert_eq!(d.get_fmv_word(0x5C), 0);
         assert_eq!(d.get_fmv_word(0x0C), 0);
+    }
+
+    #[test]
+    fn both_halves_of_the_clock_belong_together_in_the_cartridge_read_order() {
+        for (impeg, base, order) in [(true, 0xE04210, [2, 0]), (false, 0xE03010, [0, 2])] {
+            let mut d = Dvc::new();
+            d.impeg = impeg;
+            for clock in [0x0001_FFF0u32, 0x0002_0010, 0x0123_4567] {
+                let mut halves = [0u16; 2];
+                for half in order {
+                    d.dclk = clock + if half == order[0] { 0 } else { 0x1_0000 };
+                    halves[half as usize / 2] = d.read_word(base + half);
+                }
+                assert_eq!((halves[0] as u32) << 16 | halves[1] as u32, clock);
+            }
+            // a long read, high half first on both
+            for clock in [0x0001_FFF0u32, 0x0002_0010] {
+                d.dclk = clock;
+                assert_eq!((d.read_word(base) as u32) << 16 | d.read_word(base + 2) as u32, clock);
+            }
+        }
     }
 
     #[test]
