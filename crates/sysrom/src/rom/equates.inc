@@ -64,6 +64,7 @@ W_FIRST   equ -87+IMPEG*16
 W_AUDIO   equ 94-IMPEG*2
 W_CLOSE   equ 25
 W_PLAY    equ 8
+W_HELD    equ 3
 W_SYNC    equ 6
 W_GO      equ 2
 W_RELEASE equ 8

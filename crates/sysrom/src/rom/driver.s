@@ -106,7 +106,7 @@ H_START   equ 7
 H_CLKON   equ 8
 H_HAVEPT  equ 9
 H_DRAIN   equ 10
-* 11 of the first record is S_MADE
+* 11 of the first record is S_MADE, of the second S_HELD
 * the map descriptor table, in memory of its own while the device is in use
 H_TAB     equ 12
 H_OTHER   equ 16
@@ -137,6 +137,8 @@ HALF      equ 92
 
 S_VID     equ $30
 S_AUD     equ S_VID+HALF
+* the picture memory the original asks for at a play is not given back yet
+S_HELD    equ S_AUD+11
 S_PLACE   equ S_AUD+HALF
 S_HOLDON  equ S_PLACE+1
 S_HOLD    equ S_PLACE+2
@@ -437,6 +439,7 @@ closepath tst.b H_PLAY(a3)
           tst.w H_AUD(a3)
           bne.s .out
           bsr place
+          clr.b S_HELD(a2)
 .out      subq.w #1,H_USES(a3)
           bne.s .kept
           movea.l a2,a4
@@ -574,6 +577,7 @@ release   cmpa.l H_OWN(a3),a1
           tst.w H_AUD(a3)
           bne.s nowait
           bsr place
+          clr.b S_HELD(a2)
           moveq #2,d2
 * the original returns after the second field end from here (call logs, eight films on both boards); no longer than SYNCS turns
 fields    move.w #SYNCS,d3
@@ -699,7 +703,7 @@ play      bsr getmap
 .from     move.l d0,H_POS(a3)
           st H_PLAY(a3)
           tst.w H_AUD(a3)
-          bne.s .sound
+          bne .sound
           move.l R_D5(a5),d0
           beq.s .rate
           bsr synced
@@ -719,7 +723,12 @@ play      bsr getmap
           clr.b S_STOP(a2)
           bsr fit
           bsr place
+* the original asks for its picture memory at a play that finds none held, 5 lines (call logs, 20 plays)
           moveq #W_PLAY,d0
+          tst.b S_HELD(a2)
+          beq.s .ask
+          moveq #W_HELD,d0
+.ask      st S_HELD(a2)
           bsr linger
 * a play of pictures starts the timer and a resting sound decoder anew, one of sound leaves them as they run (phase of the signals and sound events, call logs)
           tst.b S_AUD+H_PLAY(a2)
