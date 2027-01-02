@@ -817,7 +817,10 @@ impl Kernel {
                     }
                     0x08 => 9 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x4000) * 10 / 146,
                     // 12 lines and 0.06 per table entry; 160 for 308 rows of 8, 233 for 460, 243 for 480, 280 for 562, 213 for 476 rows of 7
-                    0x10 => 11 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x4000) * if cart { 58 } else { 60 } / 1000,
+                    0x10 => {
+                        let rows = (r.d[6] & 0xFFFF).min(0x800);
+                        11 + (rows * if cart { 98 } else { 115 } + rows * (r.d[7] & 0xFFFF).clamp(1, 8) * 46) / 1000
+                    }
                     _ => 11,
                 },
                 // 68 to 69 lines for 1 and for 18 groups of 128 bytes, 157 for 72, 1,206 to 1,566 for 810; 58 to 67 for 1 with a cartridge
@@ -923,8 +926,8 @@ impl Kernel {
             // 57 to 86 lines, and 15 for an unlink that leaves the module or 41 for one that removes it
             0x00 => if cart { 42 } else { 51 },
             // 8 to 9 lines
-            0x02 if cart => if r.ccr & 1 != 0 { 14 } else { 19 },
-            0x02 => 14,
+            // the rest is in f_unlink
+            0x02 => 4,
             // 97 lines with a cartridge and 107 without, 25 for a detach
             0x80 => if cart { 66 } else { 106 },
             // 20 to 25 lines from call to call, 28 with 24
@@ -2119,7 +2122,13 @@ impl Kernel {
             0x21 => {
                 let o = self.f_tlink(h, ci, r);
                 // 52 lines for the shared library `cio`, 42 to 45 with a cartridge; a handler of the title pays when its initialisation returns
-                self.extra_lines += if !matches!(o, Out::Done) { 0 } else if self.cart.is_some() { 42 } else { 51 };
+                let math = r.d[0] & 0xFFFF == 15;
+                self.extra_lines += match (matches!(o, Out::Done), self.cart.is_some()) {
+                    (false, _) => 0,
+                    // binding `math` takes no memory; the time with a cartridge is inferred
+                    (true, cart) if math => if cart { 17 } else { 20 },
+                    (true, cart) => if cart { 42 } else { 51 },
+                };
                 o
             }
             0x25 => self.f_datmod(h, r),
@@ -2666,14 +2675,18 @@ impl Kernel {
 
     fn f_unlink(&mut self, h: &mut dyn Host, r: &mut Regs) -> Out {
         if let Some(i) = self.dir.find_addr(r.a[2]) {
+            // a module of the system is found soonest, a later one of a file last
+            let e = &self.dir.entries[i];
+            self.extra_lines += e.block.map_or(0, |b| if b.0 == e.addr { 8 } else { 15 });
             if let Some((a, s)) = self.dir.unlink(i) {
                 self.mem.free(a, s);
-                self.extra_lines += if self.cart.is_some() { 23 } else { 26 };
+                self.extra_lines += if h.mono4() { 25 } else { 29 };
             }
             self.sync_dir(h);
             Out::Done
         } else {
             // An address that is no module header gives E$MNF.
+            self.extra_lines += if h.mono4() { 6 } else { 9 };
             Out::Err(E_MNF)
         }
     }
