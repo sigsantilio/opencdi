@@ -44,11 +44,15 @@ A_ARM     equ 2
 * a timer interrupt each 10 ms during a play
 TICKS     equ 55
 PACKWORK  equ 232+IMPEG*26
-PACKREST  equ 155+IMPEG*17
+PACKREST  equ 185+IMPEG*17
+* the same for a sound pack
+SNDWORK   equ 48
+SNDREST   equ 52
 IDLEWORK  equ 17
-TURNWORK  equ 265-IMPEG*8
-* the same in a play from memory
-MEMTURN   equ 143-IMPEG*40
+* a timer turn with pictures alone, and with sound too
+TURNWORK  equ 143-IMPEG*40
+TURNBOTH  equ 265-IMPEG*8
+* a pack of a play from memory
 MEMSOUND  equ 68
 MEMPACK   equ 446+IMPEG*13
 SINGLE    equ $7FFFFFFF
@@ -1539,9 +1543,9 @@ irq       movem.l d2-d7/a1/a4-a5,-(sp)
           tst.b S_VID+H_PLAY(a2)
           beq.s .idle
           move.w #TURNWORK,d0
-          tst.l S_VID+H_SIZE(a2)
+          tst.b S_AUD+H_PLAY(a2)
           beq.s .work
-          move.w #MEMTURN,d0
+          move.w #TURNBOTH,d0
 .work     dbra d0,.work
 .idle     movem.l (sp)+,d2-d7/a1/a4-a5
           moveq #0,d1
@@ -1878,9 +1882,14 @@ feed      tst.b H_PLAY(a3)
 .held     dbra d0,.held
           bra .loop
 .buffers  move.w #PACKWORK,d0
+          move.w #PACKREST,-(sp)
+          tst.w H_AUD(a3)
+          beq.s .work
+          moveq #SNDWORK,d0
+          move.w #SNDREST,(sp)
 .work     dbra d0,.work
           bsr.s .given
-          move.w #PACKREST,d0
+          move.w (sp)+,d0
 .rest     dbra d0,.rest
           rts
 * the play buffer is free again and its signal goes
