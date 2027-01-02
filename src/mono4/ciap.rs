@@ -261,7 +261,12 @@ impl Ciap {
                     // 0x20 with a buffer queued or sounding: the event follows once the last one has played out.
                     0x0020 => self.event_armed = true,
                     0x0140 => {}
-                    0x0006 | 0x0040 | 0x0101 | 0x0142 | 0x0200 => {
+                    // Start of a new sound: what an ended one left queued is dropped, a block that still sounds plays to its end first.
+                    0x0006 => {
+                        self.audio_next = 0;
+                        self.set(REG_BMAN, self.reg(REG_BMAN) & !0x03);
+                    }
+                    0x0040 | 0x0101 | 0x0142 | 0x0200 => {
                         if self.loud.first(0x8_0000 | value as u32) {
                             eprintln!("CIAP APCR {:04X} accepted, no effect modelled pc~{:06X}", value, pc);
                         }
@@ -782,6 +787,31 @@ mod tests {
         c.write_reg(REG_APCR, 0x140, 0);
         c.tick(period, period, &mut None, &mut audio);
         assert_eq!(c.peek_reg(REG_BMAN) & 3, 2);
+    }
+
+    #[test]
+    fn a_new_sound_drops_what_a_stopped_one_left_queued() {
+        let mut c = Ciap::default();
+        let mut audio = CdiAudio::new();
+        let period = crate::mcd212::VideoMode::Pal.cycles_per_sector();
+        c.write_reg(REG_ASHDW, 0x1000, 0);
+        c.write_reg(REG_BMAN, 0x01, 0);
+        c.write_reg(REG_APCR, 0x140, 0);
+        c.write_reg(REG_BMAN, 0x02, 0);
+        c.tick(period, period, &mut None, &mut audio);
+        c.write_reg(REG_APCR, 0xA0, 0);
+        assert_eq!((c.audio_playing, c.peek_reg(REG_BMAN) & 3), (true, 2));
+        // The next sound comes before the last buffer has played: both of its buffers get queued.
+        c.write_reg(REG_APCR, 0x06, 0);
+        c.write_reg(REG_BMAN, 0x01, 0);
+        c.write_reg(REG_APCR, 0x140, 0);
+        c.write_reg(REG_BMAN, 0x02, 0);
+        assert_eq!(c.peek_reg(REG_BMAN) & 3, 3);
+        // The first block (16 periods) sounds to its end, then the new sound starts with buffer 0.
+        c.tick(period * 15, period, &mut None, &mut audio);
+        assert_eq!((c.peek_reg(REG_BMAN) & 3, c.audio_buffers), (3, 1));
+        c.tick(period, period, &mut None, &mut audio);
+        assert_eq!((c.peek_reg(REG_BMAN) & 3, c.audio_buffers), (2, 2));
     }
 
     #[test]
