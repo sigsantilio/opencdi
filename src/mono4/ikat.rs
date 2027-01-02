@@ -104,12 +104,17 @@ impl Ikat {
         self.respond(3, &[0xB0, 0x00, st[0], st[1]]);
     }
 
+    /// The program asked for pointer reports.
+    pub fn pointer_enabled(&self) -> bool {
+        self.imr & pending_bit(1) != 0
+    }
+
     /// Host pointer position and buttons; reported on port B on every change while pointer reports are enabled (enable bit 0x08).
     pub fn update_pointer(&mut self, x: i32, y: i32, buttons: u8) {
         let p = (x.clamp(0, 767), y.clamp(0, 559), buttons);
         if p != self.pointer {
             self.pointer = p;
-            if self.imr & pending_bit(1) != 0 {
+            if self.pointer_enabled() {
                 self.send_pointer();
             }
         }

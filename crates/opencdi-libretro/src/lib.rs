@@ -1810,7 +1810,8 @@ mod disc_control {
 // examples/test_host.rs do the same). Once the Mono-I shell says it is ready,
 // the pointer goes to PLAY CD-I and presses it twice over four seconds, and the
 // player's input waits until the disc's own program runs in RAM or the shell
-// has closed. opencdi_autoplay off leaves the shell waiting, as --no-autoplay.
+// has closed. On the 490 Play is pressed once, when the shell's pointer has been
+// on screen for three seconds. opencdi_autoplay off leaves the shell waiting, as --no-autoplay.
 mod autoplay {
     use super::*;
     use opencdi::bus::CdiBus;
@@ -1844,7 +1845,7 @@ mod autoplay {
 
         // The program's update_input stands aside on the same test.
         pub fn holds_pointer(&self, m: &Machine) -> bool {
-            !self.launched && m.bus.cdrom.is_some() && m.bus.mono4.is_none() && self.enabled && self.ready < 240
+            !self.launched && m.bus.cdrom.is_some() && self.enabled && self.ready < 240
         }
 
         // Once a frame, before input and run_frame. True on the frame the disc's program takes over.
@@ -1857,8 +1858,11 @@ mod autoplay {
                 } else {
                     m.bus.peek_long(0x0000C000u32.wrapping_add(0xFFFF9172)).unwrap_or(0)
                 };
-                // The shell click targets the Mono-I shell; on the 490 the player clicks Play.
-                if shell_state >= 2 && m.bus.mono4.is_none() && self.enabled {
+                if m.bus.mono4.is_some() {
+                    if self.enabled && opencdi::mono4::press_play(&mut m.bus, &mut self.ready) {
+                        log(RETRO_LOG_INFO, "player shell ready: pressing Play");
+                    }
+                } else if shell_state >= 2 && self.enabled {
                     if self.ready < 240 {
                         self.ready += 1;
                         let btn = match self.ready {
@@ -1883,8 +1887,11 @@ mod autoplay {
                 // then ends the clicks before the first (seen on every second start
                 // of a game, its NVRAM saved).
                 let pc = m.cpu.pc;
-                if ((0x0001_0000..0x0030_0000).contains(&pc) || (0x00D0_0000..0x00E0_0000).contains(&pc)) && self.frames > 250 && shell_state < 2 {
-                    log(RETRO_LOG_INFO, &format!("disc program running in RAM (PC=0x{:06X}); the pointer is the player's", pc));
+                // On the 490 the cartridge's own code runs there while the shell waits.
+                let cartridge_counts = m.bus.mono4.is_none() || !self.enabled;
+                let pressed = m.bus.mono4.is_some() && self.ready >= 240;
+                if (pressed || (0x0001_0000..0x0030_0000).contains(&pc) || (cartridge_counts && (0x00D0_0000..0x00E0_0000).contains(&pc))) && self.frames > 250 && (pressed || shell_state < 2) {
+                    log(RETRO_LOG_INFO, &format!("disc started (PC=0x{:06X}); the pointer is the player's", pc));
                     self.launched = true;
                     m.bus.slave.clear_unread_pointer_click();
                     send_pointer(&mut m.bus, 384, 280, 0);
