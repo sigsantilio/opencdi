@@ -1759,6 +1759,10 @@ impl App {
                             self.current_game_name = opencdi::frontend::disc_display_name(&path);
                             self.add_recent(&path);
                             info!("New disc inserted successfully: {}", self.current_game_name);
+                            // The 490 needs up to three seconds to read a new disc before Play works
+                            if self.m.bus.mono4.is_some() && !self.disc_launched && self.shell_ready_count < 240 {
+                                self.shell_ready_count = 0;
+                            }
 
                             let name_upper = self.current_game_name.to_uppercase();
                             let is_ntsc = self.m.bus.cdrom.as_ref().and_then(|cd| cd.is_ntsc_hint(&self.current_game_name))

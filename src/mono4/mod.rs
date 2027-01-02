@@ -46,22 +46,22 @@ impl Mono4 {
 
 opencdi::impl_state!(Mono4 { ciap, ikat, nvram } skip { unmapped, unmapped_w });
 
-/// Presses Play in the player's shell once its pointer has been on screen for three seconds, called once a frame; true on the frame of the press.
+/// Presses Play in the player's shell once its pointer has been on screen for four seconds, called once a frame; true on the frame of the press.
 pub fn press_play(bus: &mut CdiBus, ready: &mut u32) -> bool {
     const PLAY: (i32, i32) = (628, 368);
     let cursor = bus.mcd212.cursor_control & CURCNT_EN != 0;
     let Some(m4) = bus.mono4.as_deref_mut() else { return false };
     let shell_waits = cursor && m4.ikat.pointer_enabled();
-    if *ready >= 240 || (*ready < 150 && !shell_waits) {
+    if *ready >= 240 || (*ready < 200 && !shell_waits) {
         return false;
     }
     *ready += 1;
     match *ready {
-        1 | 170 => m4.ikat.update_pointer(PLAY.0, PLAY.1, 0),
-        150 => m4.ikat.update_pointer(PLAY.0, PLAY.1, 4),
+        1 | 220 => m4.ikat.update_pointer(PLAY.0, PLAY.1, 0),
+        200 => m4.ikat.update_pointer(PLAY.0, PLAY.1, 4),
         _ => {}
     }
-    *ready == 150
+    *ready == 200
 }
 
 #[cfg(test)]
@@ -80,6 +80,6 @@ mod press_play_tests {
         bus.mcd212.cursor_control |= CURCNT_EN;
         bus.mono4.as_deref_mut().unwrap().ikat.imr |= 8;
         let presses: Vec<u32> = (1..1000).filter(|_| press_play(&mut bus, &mut ready)).collect();
-        assert_eq!(presses, [150]);
+        assert_eq!(presses, [200]);
     }
 }
