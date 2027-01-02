@@ -1213,7 +1213,7 @@ fn a_line_table_costs_by_its_rows() {
         (r.d[1], r.d[2], r.d[4]) = (0x56, 6, rows);
         k.cost_lines(0x8E, 0x56, &r)
     };
-    assert_eq!((cost(2), cost(308), cost(560)), (27, 193, 331));
+    assert_eq!((cost(2), cost(308), cost(560)), (27, 195, 334));
 }
 
 #[test]
@@ -1841,7 +1841,7 @@ fn an_abort_costs_by_the_play_it_ends_and_the_cartridge() {
     r.d[1] = 0x31;
     let plain = k.cost_lines(0x8E, 0x31, &r);
     k.cart = Some(Default::default());
-    assert_eq!((plain, k.cost_lines(0x8E, 0x31, &r)), (17, 10));
+    assert_eq!((plain, k.cost_lines(0x8E, 0x31, &r)), (17, 11));
 }
 
 #[test]
@@ -2247,8 +2247,8 @@ fn a_line_table_of_560_rows_takes_less_time_on_pal_without_a_cartridge() {
         let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("the call takes no time") };
         (t - now) / h.cycles_per_line() as u64
     };
-    // 332 and 319 by the rule for both standards
-    assert_eq!((lines(false), lines(true)), (326, 319));
+    // 334 and 322 by the rule for both standards
+    assert_eq!((lines(false), lines(true)), (329, 323));
 }
 
 #[test]

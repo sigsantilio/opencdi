@@ -612,8 +612,8 @@ impl Kernel {
         }
         if self.cart.is_some() {
             // Periods of 8.2 to 9.0 lines, 0.5 to 0.6 shorter than whole costs give
-            // 0.32 and 0.50 shorter than with 50
-            return line * if h.mono4() { -90 } else { -56 } / 100;
+            // a wait of 6,001 polls on the 220: 54,162 lines, 54,094 with 56
+            return line * if h.mono4() { -48 } else { -55 } / 100;
         }
         // Calls end on whole lines here, so half of the polls take one line more; the choice depends only on the line count, runs stay repeatable
         // 0.05 to 0.23 lines shorter than with half of them; the 490 has the half
@@ -631,10 +631,14 @@ impl Kernel {
         match (call, r.d[1] & 0xFFFF, r.d[2] & 0xFFFF) {
             // 0.2 lines more than with 5; the 220 agrees with 5
             (0x8E, 0x56, 0x0A) => if cart { 5 } else { 3 },
-            // 0.3 to 0.5 lines more than without
-            (0x8E, 0x56, 0x04) if cart => 4,
+            // The times from call to call show parts of a line that a single call hides
+            (0x8E, 0x56, 0x04) if cart => 13,
+            (0x8E, 0x56, 0x07) if !cart => 8,
+            (0x8E, 0x52, _) if cart => 4,
+            (0x8E, 0x56, 0x0D) if cart => 5,
+            (0x8D, 0x3B, _) | (0x8E, 0x51, _) if !cart => 7,
             (0x8E, 0x56, 0x04) if !cart => 6,
-            (0x5C, ..) if !cart => 6,
+            (0x5C, ..) if !cart => 9,
             (0x8E, 0x56, 0x0D) if !cart => 9,
             (0x8E, 0x0600, 0x0A) => if cart && mono4 { 3 } else { 7 },
             // 62.8 lines a round of one-byte writes with a seek before each
@@ -653,7 +657,7 @@ impl Kernel {
             (0x0A, ..) if !cart && !r.sup => 5,
             // 1 line more than on the 220
             (0x84, ..) if cart && mono4 => 10,
-            (0x27, ..) if cart => 6,
+            (0x27, ..) if cart => 4,
             // 0.4 lines less than with 7
             (0x57, ..) if cart => 3,
             (0x53, ..) if cart => 7,
@@ -800,8 +804,8 @@ impl Kernel {
                     0x05 => 23,
                     // 28 lines for 2 rows, 188 for 308, 282 for 460, 308 for 522, 335 for 560
                     // 188 to 196 lines for 308 entries, 323 to 330 for 560
-                    0x06 if cart => 22 + (filled * 530) / 1000,
-                    0x06 => 26 + (filled * 545) / 1000,
+                    0x06 if cart => 22 + (filled * 536) / 1000,
+                    0x06 => 26 + (filled * 550) / 1000,
                     // 10 lines from call to call
                     0x03 => 9,
                     0x12 | 0x0E => 8,
@@ -828,13 +832,12 @@ impl Kernel {
                     0x1C => {
                         let rows = (r.d[6] & 0xFFFF).min(0x800);
                         let words = rows * (r.d[7] & 0xFFFF).clamp(1, 8);
-                        if cart { 9 + (rows * 88 + words * 57) / 1000 } else { 13 + (rows * 68 + words * 76) / 1000 }
+                        if cart { 8 + (rows * 88 + words * 57) / 1000 } else { 13 + (rows * 68 + words * 76) / 1000 }
                     }
                     // 10 lines for one word, 12 for 8, 315 for 560 lines of 8 columns
                     0x08 if cart => {
-                        let (rows, cols) = ((r.d[6] & 0xFFFF).min(0x800), (r.d[7] & 0xFFFF).clamp(1, 8));
-                        let words = rows * cols;
-                        9 + (words / 50).min(3) + words / 15 + if cols < 8 && words >= 100 { 2 + rows / 30 } else { 0 }
+                        let rows = (r.d[6] & 0xFFFF).min(0x800);
+                        (12_800 + rows * 67 + rows * (r.d[7] & 0xFFFF).clamp(1, 8) * 59) / 1000 - if rows < 2 { 2 } else { 0 }
                     }
                     0x08 => 9 + ((r.d[6] & 0xFFFF) * (r.d[7] & 0xFFFF).clamp(1, 8)).min(0x4000) * 10 / 146,
                     // 12 lines and 0.06 per table entry; 160 for 308 rows of 8, 233 for 460, 243 for 480, 280 for 562, 213 for 476 rows of 7
@@ -875,7 +878,7 @@ impl Kernel {
                 // The error 0x0600 comes back 1 to 2 lines sooner than a write
                 0x0600 if func == 0x56 => 7,
                 // 17 to 18 lines with no play to end, 28 to 29 with one, 11 for a path that takes none; 9 with a cartridge
-                0x31 => if cart { 10 } else { 17 },
+                0x31 => if cart { 11 } else { 17 },
                 0x060A if func == 0x31 && !cart => 10,
                 // 6 lines with a cartridge
                 0x51 => if cart { 5 } else { 7 },
