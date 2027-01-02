@@ -624,10 +624,13 @@ impl CdiBus {
         if (address & 0xFFFF_0000) == 0x8000_0000 || (address & 0x00FF_0000) == 0x0080_0000 {
             let reg = address & 0xFFFF;
             return match reg {
-                // UART Status Register: Bit 2 = Tx Ready / Empty (0x04)
-                0x2011 | 0x2013 => 0x04,
-                0x2015 => self.scc_uart_cmd,
-                0x2017 | 0x2019 => 0x00,
+                // UART status: the transmitter is always empty and ready, nothing is ever received.
+                0x2013 => 0x0E,
+                0x2017 => self.scc_uart_cmd | 0x80,
+                // UART mode, clock select, transmit and receive data
+                0x2011 => 0x20,
+                0x2015 => 0x08,
+                0x2019 | 0x201B => 0x00,
 
                 // LIR: Line Interrupt Register (INT1/INT2)
                 0x1001 => self.scc_timer.read_byte(reg),
@@ -903,8 +906,8 @@ impl CdiBus {
         if (address & 0xFFFF_0000) == 0x8000_0000 || (address & 0x00FF_0000) == 0x0080_0000 {
             let reg = address & 0xFFFF;
             match reg {
-                // UART Transmit Data
-                0x2017 | 0x2019 => {
+                // UART transmit data; a byte is sent at once, so the transmitter asks for the next one.
+                0x2019 => {
                     if let Some(buf) = self.uart_capture.as_mut() {
                         buf.push(value);
                     } else {
@@ -916,21 +919,22 @@ impl CdiBus {
                         }
                         let _ = io::stdout().flush();
                     }
-                    if ((self.scc_uart_cmd >> 2) & 3) == 1 {
-                        self.scc_uart_tx_irq = true;
-                    }
+                    self.scc_uart_tx_irq = self.scc_uart_cmd & 0x0C == 0x04;
                 }
-                0x2015 => {
-                    self.scc_uart_cmd = value;
-                    let tx_cmd = (value >> 2) & 3;
-                    if tx_cmd == 1 {
-                        self.scc_uart_tx_irq = true;
-                    } else if tx_cmd == 2 || tx_cmd == 3 {
+                // UART command: bits 3-2 enable (1) or disable (2) the transmitter, an enabled one interrupts when ready.
+                0x2017 => {
+                    self.scc_uart_cmd = value & 0x7F;
+                    self.scc_uart_tx_irq = value & 0x0C == 0x04;
+                }
+                0x2011 | 0x2015 => {} // mode and clock select have no effect
+                0x1001 => self.scc_timer.write_byte(reg, value),
+                0x2020..=0x2029 | 0x2045 | 0x2047 => {
+                    // PICR2 bit 3 drops a pending transmitter interrupt
+                    if reg == 0x2047 && value & 0x08 != 0 {
                         self.scc_uart_tx_irq = false;
                     }
+                    self.scc_timer.write_byte(reg, value);
                 }
-                0x1001 => self.scc_timer.write_byte(reg, value),
-                0x2020..=0x2029 | 0x2045 | 0x2047 => self.scc_timer.write_byte(reg, value),
                 0x4000..=0x406F => {
                     let offset = (reg - 0x4000) & !1;
                     // The error register is read-only, and a status byte write clears only its own bits.

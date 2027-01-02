@@ -303,12 +303,40 @@ impl Default for Machine {
 pub fn highest_ipl(bus: &mut CdiBus) -> u8 {
     let int1_lvl = bus.scc_timer.int1_level();
     let timer_lvl = if bus.scc_timer.timer_irq { bus.scc_timer.picr1 & 7 } else { 0 };
-    int1_lvl.max(timer_lvl).max(bus.board_ipl())
+    let uart_lvl = if bus.scc_uart_tx_irq { bus.scc_timer.picr2 & 7 } else { 0 };
+    int1_lvl.max(timer_lvl).max(uart_lvl).max(bus.board_ipl())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_enabled_serial_transmitter_interrupts_for_every_byte() {
+        use m68k::AddressBus;
+        let mut bus = CdiBus::new();
+        bus.uart_capture = Some(Vec::new());
+        bus.write_byte(0x8000_2047, 0xDD);
+        bus.write_byte(0x8000_2015, 0xE6); // baud rate, no command
+        assert_eq!((highest_ipl(&mut bus), bus.read_byte(0x8000_2013) & 0x05), (0, 0x04));
+        // unused bits read 1 (SCC68070 manual, April 1993, sections 11.2.1 and 11.2.2)
+        assert_eq!((bus.read_byte(0x8000_2011) & 0x20, bus.read_byte(0x8000_2015) & 0x08), (0x20, 0x08));
+        bus.write_byte(0x8000_2017, 0x05);
+        for b in *b"AT" {
+            assert_eq!(highest_ipl(&mut bus), 5);
+            assert_eq!(bus.interrupt_acknowledge(5), 0x3D);
+            assert_eq!(highest_ipl(&mut bus), 0);
+            bus.write_byte(0x8000_2019, b);
+        }
+        bus.write_byte(0x8000_2047, 0x05);
+        assert_eq!(highest_ipl(&mut bus), 5);
+        bus.write_byte(0x8000_2047, 0x0D); // bit 3 drops a pending interrupt
+        assert_eq!(highest_ipl(&mut bus), 0);
+        bus.write_byte(0x8000_2017, 0x05);
+        bus.write_byte(0x8000_2017, 0x09);
+        assert_eq!(highest_ipl(&mut bus), 0);
+        assert_eq!(bus.uart_capture.as_deref(), Some(&b"AT"[..]));
+    }
 
     #[test]
     fn cartridge_check_depends_on_the_board() {
