@@ -81,6 +81,7 @@ FAILED    equ $8001
 MUTED     equ $80FF80FF
 
 * map descriptors (figures IX.8.6, IX.8.15 and IX.8.26)
+MD_NEXT   equ 0
 MD_FREE   equ 4
 MD_FREEID equ 8
 MD_ALLOC  equ 12
@@ -377,20 +378,9 @@ openpath  clr.w PD_Signal(a1)
           os9 F_SRqMem
           bcs.s .out
           move.l a2,H_ROOM(a3)
-.table    bsr.s tabsize
-          os9 F_SRqMem
+.table    bsr.s newtable
           bcs.s .full
           move.l a2,H_TAB(a3)
-          movea.l a2,a0
-          moveq #MD_HEAD-57,d0
-.clear    clr.w (a0)+
-          dbra d0,.clear
-          bsr.s tabsize
-          move.l d0,MD_ALLOC(a2)
-          lea MD_PATHS(a2),a0
-          moveq #15,d0
-.one      move.w #$FFFF,(a0)+
-          dbra d0,.one
           bsr notefree
           movea.l a4,a2
           moveq #0,d1
@@ -414,6 +404,22 @@ tabsize   move.l #TAB_V,d0
           move.w #TAB_A,d0
 .out      rts
 
+* a2 = an empty table for 16 maps; carry and d1 without memory
+newtable  bsr.s tabsize
+          os9 F_SRqMem
+          bcs.s .out
+          movea.l a2,a0
+          moveq #MD_HEAD-57,d0
+.clear    clr.w (a0)+
+          dbra d0,.clear
+          bsr.s tabsize
+          move.l d0,MD_ALLOC(a2)
+          lea MD_PATHS(a2),a0
+          moveq #15,d0
+.one      move.w #$FFFF,(a0)+
+          dbra d0,.one
+.out      rts
+
 * gives back the block that stands in for the device's own storage
 noroom    move.l H_ROOM(a3),d0
           beq.s .out
@@ -430,14 +436,18 @@ closepath tst.b H_PLAY(a3)
           bne.s .maps
           move.w #FAILED,d3
           bsr endplay
-.maps     movea.l H_TAB(a3),a0
-          lea MD_PATHS(a0),a0
+.maps     move.l H_TAB(a3),d1
           move.w PD_PD(a1),d2
+.tables   movea.l d1,a0
+          move.l MD_NEXT(a0),d1
+          lea MD_PATHS(a0),a0
           moveq #15,d0
 .one      cmp.w (a0)+,d2
           bne.s .next
           move.w #$FFFF,-2(a0)
 .next     dbra d0,.one
+          tst.l d1
+          bne.s .tables
           bsr notefree
 * the last close of both devices takes long enough by itself
           movea.l H_OTHER(a3),a0
@@ -457,9 +467,12 @@ closepath tst.b H_PLAY(a3)
           bne.s .kept
           movea.l a2,a4
           movea.l H_TAB(a3),a2
+.table    move.l MD_NEXT(a2),-(sp)
           bsr tabsize
           os9 F_SRtMem
-          clr.l H_TAB(a3)
+          movea.l (sp)+,a2
+          move.l a2,H_TAB(a3)
+          bne.s .table
           bsr noroom
           movea.l a4,a2
 .kept     moveq #0,d1
@@ -468,23 +481,36 @@ closepath tst.b H_PLAY(a3)
 * the map the title names in d2: a0 its descriptor, d7 its number; an unknown one ends the call
 getmap    move.w R_D2+2(a5),d7
           beq.s .bad
-          cmpi.w #16,d7
-          bhi.s .bad
-          movea.l H_TAB(a3),a0
-          move.w d7,d0
-          add.w d0,d0
-          cmpi.w #$FFFF,MD_PATHS-2(a0,d0.w)
+          bsr.s locate
           beq.s .bad
-          bra.s mapadr
+          cmpi.w #$FFFF,MD_PATHS(a0,d0.w)
+          bne.s mapadr
 .bad      move.w #E_UNID,d1
           addq.l #4,sp
           rts
 
-* d7 = map number, a0 = its descriptor
-mapadr    movea.l H_TAB(a3),a0
-          move.w d7,d0
+* d7 = map number: a0 the table of 16 that holds it, d0 twice its place there; equal: no such table
+locate    move.l H_TAB(a3),d0
+          move.w d7,-(sp)
+.table    movea.l d0,a0
+          cmpi.w #16,(sp)
+          bls.s .here
+          subi.w #16,(sp)
+          move.l MD_NEXT(a0),d0
+          bne.s .table
+          addq.l #2,sp
+          moveq #0,d0
+          rts
+.here     moveq #0,d0
+          move.w (sp)+,d0
           subq.w #1,d0
-          lsl.w #5,d0
+          add.w d0,d0
+          cmpa.w #0,a0
+          rts
+
+* d7 = map number, a0 = its descriptor
+mapadr    bsr.s locate
+          lsl.w #4,d0
           tst.w H_AUD(a3)
           bne.s .small
           add.w d0,d0
@@ -496,15 +522,14 @@ playmap   move.w H_MAP(a3),d7
           bra.s mapadr
 
 * d7 = first free map or 0, kept in the head of the table
-notefree  movea.l H_TAB(a3),a0
-          lea MD_PATHS(a0),a0
-          moveq #1,d7
-.look     cmpi.w #$FFFF,(a0)+
+notefree  moveq #1,d7
+.look     bsr.s locate
+          beq.s .none
+          cmpi.w #$FFFF,MD_PATHS(a0,d0.w)
           beq.s .found
           addq.w #1,d7
-          cmpi.w #16,d7
-          bls.s .look
-          moveq #0,d7
+          bra.s .look
+.none     moveq #0,d7
           suba.l a0,a0
           bra.s .set
 .found    bsr.s mapadr
@@ -516,16 +541,22 @@ notefree  movea.l H_TAB(a3),a0
           tst.w d7
           rts
 
+* any type goes, and a full table gets a next one (the test title with 300 maps)
 create    move.w R_D2+2(a5),d2
-          moveq #0,d0
-          tst.w H_AUD(a3)
-          beq.s .kind
-          move.w #$FFFE,d0
-.kind     and.w d2,d0
-          bne illprm
           bsr.s notefree
-          beq.s .full
-          movea.l a0,a4
+          bne.s .room
+          movea.l a2,a4
+          bsr newtable
+          bcs.s .full
+          movea.l H_TAB(a3),a0
+.last     move.l MD_NEXT(a0),d0
+          beq.s .link
+          movea.l d0,a0
+          bra.s .last
+.link     move.l a2,MD_NEXT(a0)
+          movea.l a4,a2
+          bsr.s notefree
+.room     movea.l a0,a4
           moveq #7,d0
           tst.w H_AUD(a3)
           bne.s .clear
@@ -537,16 +568,14 @@ create    move.w R_D2+2(a5),d2
           tst.w H_AUD(a3)
           beq.s .path
           move.l #MUTED,MD_ATT(a0)
-.path     movea.l H_TAB(a3),a0
-          move.w d7,d0
-          add.w d0,d0
-          move.w PD_PD(a1),MD_PATHS-2(a0,d0.w)
+.path     bsr locate
+          move.w PD_PD(a1),MD_PATHS(a0,d0.w)
           moveq #0,d2
           move.w d7,d2
           move.w d2,R_D0+2(a5)
           bsr notefree
           rts
-.full     move.w #E_MEMFUL,d1
+.full     movea.l a4,a2
           rts
 
 info      bsr getmap
@@ -562,15 +591,14 @@ closemap  bsr getmap
           move.w #FAILED,d3
           bsr endplay
           move.w (sp)+,d7
-.free     movea.l H_TAB(a3),a0
-          add.w d7,d7
-          move.w #$FFFF,MD_PATHS-2(a0,d7.w)
+.free     bsr locate
+          move.w #$FFFF,MD_PATHS(a0,d0.w)
           bsr notefree
           moveq #0,d1
           rts
 
-conceal   bsr getmap
-          rts
+* the original takes any map here (the test title, both boards)
+conceal   rts
 
 abort     tst.b H_PLAY(a3)
           beq.s .none
@@ -780,10 +808,10 @@ cntrl     bsr getmap
 .out      moveq #0,d1
           rts
 
+* any size and any rate, the original checks neither (the test title, 58 calls)
 selstrm   bsr getmap
-          moveq #1,d6
-          bsr picture
-          bne illprm
+          move.l R_D4(a5),MD_IMGSZ(a0)
+          move.b R_D5+3(a5),MD_PICRT(a0)
           move.w R_D3+2(a5),d2
           andi.w #$F,d2
           move.w d2,MD_STREAM(a0)
@@ -795,55 +823,16 @@ imgsize   bsr getmap
           beq.s .size
           cmp.w H_MAP(a3),d7
           beq bmode
-.size     moveq #0,d6
-          bsr.s picture
+* any size, but only these rates (the test title, both boards)
+.size     move.b R_D5+3(a5),d5
+          moveq #5,d2
+.rate     cmp.b sizerates(pc,d2.w),d5
+          dbeq d2,.rate
           bne illprm
-          rts
-
-* size and rate of the title into the map a0; d6 = 1 takes any size and rate 0; not equal: refused
-picture   moveq #0,d5
-          move.b R_D5+3(a5),d5
-          move.w R_D4(a5),d2
-          move.w R_D4+2(a5),d3
-          ble.s .no
-          tst.w d2
-          ble.s .no
-          cmpi.w #768,d2
-          bgt.s .no
-          cmpi.w #576,d3
-          bgt.s .no
-          tst.w d6
-          bne.s .rate
-          lsr.w #1,d2
-          addi.w #15,d2
-          lsr.w #4,d2
-          lsr.w #1,d3
-          addi.w #15,d3
-          lsr.w #4,d3
-          mulu d3,d2
-          cmpi.l #396,d2
-          bhi.s .no
-          mulu d5,d2
-          cmpi.l #396*25,d2
-          bhi.s .no
-.rate     cmpi.w #30,d5
-          beq.s .take
-          cmpi.w #29,d5
-          beq.s .take
-          cmpi.w #25,d5
-          bhi.s .no
-          cmpi.w #23,d5
-          bhs.s .take
-          tst.w d6
-          beq.s .no
-          tst.w d5
-          bne.s .no
-.take     move.l R_D4(a5),MD_IMGSZ(a0)
+          move.l R_D4(a5),MD_IMGSZ(a0)
           move.b d5,MD_PICRT(a0)
-          moveq #0,d0
           rts
-.no       moveq #1,d0
-          rts
+sizerates dc.b 23,24,25,28,29,30
 
 window    bsr getmap
 * the original refuses a scroll while an earlier change waits for the next picture (seen in three titles and in a test title)
@@ -857,17 +846,16 @@ window    bsr getmap
           move.w R_D4(a5),d3
           move.w MD_IMGSZ(a0),d4
           bsr.s clip
+          bne illprm
           move.w d2,d5
           move.w d3,d6
-          ble illprm
           swap d5
           swap d6
           move.w R_D3+2(a5),d2
           move.w R_D4+2(a5),d3
           move.w MD_IMGSZ+2(a0),d4
           bsr.s clip
-          tst.w d3
-          ble illprm
+          bne illprm
           move.w d2,d5
           move.w d3,d6
           move.l d5,MD_DECOFF(a0)
@@ -875,7 +863,7 @@ window    bsr getmap
           move.l d6,R_D0(a5)
           move.l d5,R_D3(a5)
           moveq #1,d5
-          bra.s moved
+          bra moved
 
 * a play starts with a window no larger than the picture selected for the map a0 (the test title with the original)
 fit       tst.l MD_IMGSZ(a0)
@@ -893,22 +881,31 @@ fit       tst.l MD_IMGSZ(a0)
 .out      rts
 
 cut       bsr.s clip
+          bne.s .none
           tst.w d3
           bpl.s .out
-          moveq #0,d3
+.none     moveq #0,d3
 .out      rts
 
-* offset d2 and size d3 against the picture d4
+* offset d2 and size d3 against the picture d4, all 16 bits with a sign; not equal: refused, the offset at or past the picture or before its start by more than the size (the test title, 66 windows on both boards)
 clip      tst.w d2
           bpl.s .in
           add.w d2,d3
+          bmi.s .no
           moveq #0,d2
           rts
-.in       sub.w d2,d4
+.in       beq.s .fits
+          cmp.w d4,d2
+          bge.s .no
+.fits     add.w d2,d3
           cmp.w d4,d3
-          ble.s .out
+          ble.s .part
           move.w d4,d3
-.out      rts
+.part     sub.w d2,d3
+          cmp.w d0,d0
+          rts
+.no       moveq #1,d4
+          rts
 
 bcolor    bsr getmap
           move.l R_D3(a5),MD_BCOL(a0)
@@ -1016,8 +1013,12 @@ place     movem.l d0-d3/d7/a0/a3-a4,-(sp)
           move.w MD_DECWIN+2(a0),d0
           move.w MD_DECWIN(a0),d1
           asr.w #1,d0
-          asr.w #1,d1
-          move.w d0,S_SIZE(a2)
+          bpl.s .wide
+          moveq #0,d0
+.wide     asr.w #1,d1
+          bpl.s .high
+          moveq #0,d1
+.high     move.w d0,S_SIZE(a2)
           move.w d1,S_SIZE+2(a2)
           tst.b H_SHOWN(a3)
           beq.s .none
