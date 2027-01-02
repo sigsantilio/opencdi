@@ -844,7 +844,7 @@ impl Kernel {
                     (_, 0) if self.cart.is_some() => (3300 + 52 * n + 130 * n.saturating_sub(151)) / 1000,
                     (_, 0) => (4900 + 46 * n) / 1000,
                     // one entry at the start of a table takes 5 lines less than further on
-                    _ if (start, n) == (0, 1) => 3 + walked / 6,
+                    _ if (start, n) == (0, 1) => (if self.cart.is_some() { 1 } else { 3 }) + walked / 6,
                     // 142 to 148 lines for all 282 entries, writes of up to 151 follow the rule without the last part
                     (_, _) if (100..300).contains(&f.len) => 6 + walked / 6 + n / 12 + n.saturating_sub(151) * 45 / 100,
                     _ => 8 + walked / 6 + n / 12,

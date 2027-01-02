@@ -634,6 +634,8 @@ impl Kernel {
             // The times from call to call show parts of a line that a single call hides
             (0x8E, 0x56, 0x04) if cart => 13,
             (0x8E, 0x56, 0x07) if !cart => 8,
+            // one entry with a cartridge: 1.5 lines less at the start of a table, 0.9 more further on
+            (0x8E, 0x56, 0x02) if cart && r.d[5] & 0xFFFF == 1 => if r.d[4] & 0xFFFF == 0 { 5 } else { 9 },
             (0x8E, 0x52, _) if cart => 4,
             (0x8E, 0x56, 0x0D) if cart => 5,
             (0x8D, 0x3B, _) | (0x8E, 0x51, _) if !cart => 7,
