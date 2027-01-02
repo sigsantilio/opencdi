@@ -1371,6 +1371,25 @@ impl Mcd212 {
 
     /// Returns `(is_interlaced, rendered_odd_field, y_offset)` describing the frame just
     /// completed in `self.framebuffer`, for presentation-only de-interlacing.
+    // Top row of the picture in the frame and its height in rows; a pointer counts 560 rows over the whole height.
+    fn pointer_span(&self) -> (i32, i32) {
+        let full = SCREEN_HEIGHT as i32;
+        let at_60_hz = self.video_mode == VideoMode::Ntsc || (self.dcr[0] & DCR_FD_BIT) != 0;
+        ((full - self.effective_active_scanlines() as i32 * 2) / 2, if at_60_hz { 480 } else { full })
+    }
+
+    /// Pointer row that the player shows at a row of the frame.
+    pub fn frame_row_to_pointer(&self, row: i32) -> i32 {
+        let (top, height) = self.pointer_span();
+        ((row - top) * SCREEN_HEIGHT as i32 / height).clamp(0, SCREEN_HEIGHT as i32 - 1)
+    }
+
+    /// Row of the frame at which the player shows a pointer row.
+    pub fn pointer_to_frame_row(&self, y: i32) -> i32 {
+        let (top, height) = self.pointer_span();
+        top + y * height / SCREEN_HEIGHT as i32
+    }
+
     pub fn display_interlace_info(&self) -> (bool, bool, usize) {
         let interlaced = (self.dcr[0] & DCR_SM_BIT) != 0;
         // CSR1R_PA toggles at the end of the final scanline, so the just-rendered field
@@ -1591,6 +1610,17 @@ mod matte_and_dc_tests {
 
     fn write_be32(mem: &mut [u8], addr: usize, val: u32) {
         mem[addr..addr + 4].copy_from_slice(&val.to_be_bytes());
+    }
+
+    #[test]
+    fn pointer_rows_cover_the_visible_picture() {
+        let mut m = Mcd212::new();
+        for y in [0, 100, 280, 559] {
+            assert_eq!((m.frame_row_to_pointer(y), m.pointer_to_frame_row(y)), (y, y));
+        }
+        m.video_mode = VideoMode::Ntsc;
+        assert_eq!([0, 40, 280, 519, 559].map(|row| m.frame_row_to_pointer(row)), [0, 0, 280, 558, 559]);
+        assert_eq!([0, 280, 559].map(|y| m.pointer_to_frame_row(y)), [40, 280, 519]);
     }
 
     #[test]
