@@ -71,6 +71,8 @@ const ALARM_COMPUTE_LINES_CART: u64 = 21;
 // The handler's first call comes 9 lines after a signal sent at the display interrupt; other signals fit the same time after the routine on the 490, 6 more on the 220
 // 9.5 lines for the two interrupts, one of the sound and one of the picture decoder; a routine itself takes about 2.2
 const GUEST_IRQ_TENTHS: u64 = 26;
+// the same while nothing plays from disc; why a play from disc makes a difference is unknown
+const GUEST_IRQ_MEMORY_TENTHS: u64 = 15;
 // the second of two close interrupts takes less from a computing program
 const GUEST_IRQ_AGAIN_TENTHS: u64 = 24;
 const GUEST_IRQ_CALL_TENTHS: u64 = 48;
@@ -1398,7 +1400,8 @@ impl Kernel {
         if self.procs.iter().flatten().any(|p| !p.sysnum && p.mask == 0 && !p.pending.is_empty()) {
             return;
         }
-        let cycles = GUEST_IRQ_TENTHS * h.cycles_per_line() as u64 / 10;
+        let tenths = if self.plays.is_empty() { GUEST_IRQ_MEMORY_TENTHS } else { GUEST_IRQ_TENTHS };
+        let cycles = tenths * h.cycles_per_line() as u64 / 10;
         self.steal_cycles(h, cycles);
     }
 

@@ -1114,6 +1114,24 @@ fn a_display_interrupt_nobody_waits_for_takes_eight_lines_from_a_program() {
 }
 
 #[test]
+fn a_cartridge_interrupt_takes_less_from_a_program_without_a_play_from_disc() {
+    let lost = |disc: bool| {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let ci = k.cur.unwrap();
+        k.cost = true;
+        if disc {
+            k.plays.push(crate::play::Play { pid: 2, pcb: 0x7000, path: 4, lbn: 0, start: 0, at: 0, sound: false, sound_end: 0, next_due: u64::MAX, filled: Default::default(), counted: false, kind: Sector::Skipped });
+        }
+        let start = h.cycles();
+        k.guest_irq_time(&mut h);
+        let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("the program goes on at once") };
+        (t - start) as f64 / h.cycles_per_line() as f64
+    };
+    assert_eq!((lost(false), lost(true)), (1.5, 2.6));
+}
+
+#[test]
 fn a_disc_sector_takes_time_by_what_the_play_does_with_it() {
     let lost = |kind: Sector, signals: usize| {
         let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
