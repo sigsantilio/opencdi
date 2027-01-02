@@ -172,6 +172,9 @@ S_HOME    equ S_SIZE+16
 S_MORE    equ S_SIZE+20
 * this play or jump has shown a picture
 S_SHOWN   equ S_SIZE+21
+* a window refused as too far a scroll, and that there is one
+S_LATE    equ S_SIZE+22
+S_WANT    equ S_SIZE+24
 * the original's sizes (seen in call logs), so that a title's own memory lands at the same place
 STATIC    equ $1B4
 ROOM_A    equ $1C0
@@ -652,7 +655,7 @@ setloop   bsr getmap
           bpl bmode
           move.l H_SIZE(a3),d0
           cmp.l R_D3(a5),d0
-          bcs illprm
+          bls illprm
           cmp.l R_D4(a5),d0
           bcs illprm
 * without a play the range counts at the next one, not here, and never with a count of 0 (test title)
@@ -682,7 +685,7 @@ play      bsr getmap
           tst.w MD_LPCNT(a0)
           beq.s .fits
           cmp.l MD_STLOOP(a0),d0
-          bcs illprm
+          bls illprm
           cmp.l MD_ENLOOP(a0),d0
           bcs illprm
 * pages of still pictures: this hardware has the first one only
@@ -858,17 +861,33 @@ window    bsr getmap
           lea MD_DECOFF(a0),a0
           move.l d5,d2
           bsr far
-          bne illprm
+          bne.s .late
           lea MD_DECWIN-MD_DECOFF(a0),a0
           move.l d6,d2
           bsr far
-          bne illprm
+          bne.s .late
+          clr.b S_LATE(a2)
           move.l d6,(a0)
           move.l d5,MD_DECOFF-MD_DECWIN(a0)
           move.l d6,R_D0(a5)
           move.l d5,R_D3(a5)
           moveq #1,d5
           bra moved
+.late     st S_LATE(a2)
+          move.l d5,S_WANT(a2)
+          move.l d6,S_WANT+4(a2)
+          bra illprm
+
+* the original keeps a refused window in the map, and it counts from the next Show, BColor, Org or Pos that is no scroll (the test title, 44 windows)
+late      tst.b S_LATE(a2)
+          beq.s .out
+          movem.l d0/d7/a0,-(sp)
+          clr.b S_LATE(a2)
+          bsr playmap
+          move.l S_WANT(a2),MD_DECOFF(a0)
+          move.l S_WANT+4(a2),MD_DECWIN(a0)
+          movem.l (sp)+,d0/d7/a0
+.out      rts
 
 * a play starts with a window no larger than the picture selected for the map a0 (the test title with the original)
 fit       tst.l MD_IMGSZ(a0)
@@ -914,6 +933,7 @@ clip      tst.w d2
 
 bcolor    bsr getmap
           move.l R_D3(a5),MD_BCOL(a0)
+          bsr late
           bra placelate
 org       bsr getmap
           lea MD_SCRORG(a0),a0
@@ -923,8 +943,11 @@ pos       bsr getmap
           move.l R_D3(a5),d2
           bsr.s far
           bne illprm
-scroll    bsr.s near
-          move.l R_D3(a5),(a0)
+scroll    bsr near
+          tst.b R_D5+3(a5)
+          bne.s .set
+          bsr late
+.set      move.l R_D3(a5),(a0)
 moved     tst.b S_STOP(a2)
           bne kept
           tst.b H_PLAY(a3)
@@ -970,6 +993,7 @@ near      moveq #1,d5
           moveq #0,d5
 .out      rts
 show      st H_SHOWN(a3)
+          bsr late
           moveq #W_SHOW,d0
           bsr linger
           tst.b S_STOP(a2)
@@ -1139,7 +1163,7 @@ attenuate movem.l d0-d3/d7/a0/a3,-(sp)
 pause     moveq #0,d6
           bra.s halt
 freeze    moveq #1,d6
-* only normal speed freezes, slow motion pauses as well
+* only normal speed freezes; any speed pauses but single pictures and a scan (the test title, 48 plays on the original)
 halt      tst.b H_PLAY(a3)
           beq bmode
           tst.b H_PAUS(a3)
@@ -1150,8 +1174,7 @@ halt      tst.b H_PLAY(a3)
           beq.s .may
           tst.w d6
           bne bmode
-          subq.l #2,d2
-          cmpi.l #6,d2
+          cmpi.l #$7FFFFFFE,d2
           bhi bmode
 .may      tst.w d6
           beq.s .clock
@@ -1413,8 +1436,10 @@ endplay   tst.b H_PLAY(a3)
           clr.l MD_ENLOOP(a0)
           clr.l MD_LPCNT(a0)
           tst.w H_AUD(a3)
-          beq.s .block
-          move.l #MUTED,MD_ATT(a0)
+          bne.s .mute
+          bsr late
+          bra.s .block
+.mute     move.l #MUTED,MD_ATT(a0)
 .block    move.l H_ASY(a3),d0
           beq.s .chip
           movea.l d0,a0
