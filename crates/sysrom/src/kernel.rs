@@ -619,7 +619,8 @@ impl Kernel {
             // 62.8 lines a round of one-byte writes with a seek before each
             (0x88 | 0x8A, ..) if cart => 7,
             // 0.6 to 0.8 lines more from call to call
-            (0x89 | 0x8B, ..) if cart => 7,
+            (0x89, ..) if cart => 7,
+            (0x8B, ..) if cart => 14,
             (0x89, 1, _) => 3,
             // 0.5 to 0.8 lines more than with 2
             (0x5C, ..) if cart => 8,

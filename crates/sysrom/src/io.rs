@@ -834,9 +834,10 @@ impl Kernel {
                 let want = if line { want & 0xFFFF } else { want };
                 let mut d = nrf::read(&mut w, addr, pos, want);
                 if line {
-                    // The time grows with the bytes asked for that the file still has, 10 lines more when it has fewer
-                    let (n, short) = (d.len() as u32, if (d.len() as u32) < want { 10 } else { 0 });
-                    line_lines = short + if self.cart.is_some() { 21 + n / 12 } else { 31 + n / 11 };
+                    // the time goes by the bytes asked for that the file still has; a multiple of 16 is faster
+                    let n = d.len() as u32;
+                    let (all, saved) = if self.cart.is_some() { (28, 8) } else { (41, 12) };
+                    line_lines = all + n * 96 / 1000 - if n % 16 == 0 { saved } else { 0 };
                     if let Some(i) = d.iter().position(|&b| b == b'\r') {
                         d.truncate(i + 1);
                     }
@@ -890,7 +891,7 @@ impl Kernel {
         }
         if line {
             // 1 line longer there on the 220 and 2 on the 490
-            self.extra_lines += line_lines + match (self.cart.is_some(), h.mono4()) { (true, true) => 2, (true, false) => 1, _ => 0 };
+            self.extra_lines += line_lines + match (self.cart.is_some(), h.mono4()) { (_, true) => 2, (true, false) => 1, _ => 0 };
         }
         for (i, &b) in data.iter().enumerate() {
             h.write_u8(r.a[0] + i as u32, b);
