@@ -543,6 +543,8 @@ impl Kernel {
             true => (self.cost_lines(call, func, &r) + std::mem::take(&mut self.extra_lines)).saturating_add_signed(-match call {
                 0x84 if h.mono4() => self.open_saving_490(&r),
                 0x1D if h.mono4() => 8,
+                // DC_CrLCT: without a cartridge 5 to 7 lines less on PAL for 480 to 560 rows, with one 4 more on NTSC
+                0x8E if (func, r.d[2] & 0xFFFF) == (0x56, 6) && h.pal() != self.cart.is_some() => (r.d[4] & 0xFFFF).min(2048) as i32 * if h.pal() { 12 } else { -8 } / 1000,
                 0x84 if self.cart.is_none() && self.raw_open_with_hook(h, ci, &r) => -RAW_OPEN_HOOK_LINES,
                 _ => 0,
             }),
@@ -2732,7 +2734,9 @@ impl Kernel {
         if let Some(i) = self.dir.find_addr(r.a[2]) {
             // a module of the system is found soonest, a later one of a file last
             let e = &self.dir.entries[i];
-            self.extra_lines += e.block.map_or(0, |b| if b.0 == e.addr { 8 } else { 15 });
+            // 20 lines for a module in the cartridge ROM
+            let in_cart = (crate::cart::ROM..crate::cart::ROM_END).contains(&e.addr);
+            self.extra_lines += if in_cart { 15 } else { e.block.map_or(0, |b| if b.0 == e.addr { 8 } else { 15 }) };
             if let Some((a, s)) = self.dir.unlink(i) {
                 self.mem.free(a, s);
                 self.extra_lines += if h.mono4() { 25 } else { 29 };
@@ -2941,8 +2945,9 @@ impl Kernel {
         // 94 lines per further module, 100 on the 220
         let drive = drive - if h.mono4() && self.cart.is_some() { 6 * Self::modules_in(&data).1.saturating_sub(1) } else { 0 };
         // With the player's own disc driver a sector takes 30 lines more on its way to the cartridge RAM, and a load into a display plane 28 less
-        let drive = drive + if cart_ram && own && !h.mono4() { sectors * 30 } else { 0 } - if self.cart.is_some() && !cart_ram && own && !h.mono4() { 28 } else { 0 };
-        self.extra_lines = self.load_lines(&data, cart_ram) + Self::part_lines(data.len() as u32, h.mono4()) + dir_lines + drive + if swapped { crate::io::DISC_TABLE_LINES } else { 0 };
+        let drive = drive + if cart_ram && own && !h.mono4() { sectors * 30 } else { 0 };
+        let plane = if self.cart.is_some() && !cart_ram && own && !h.mono4() { 28 } else { 0 };
+        self.extra_lines = (self.load_lines(&data, cart_ram) + Self::part_lines(data.len() as u32, h.mono4()) + dir_lines + drive + if swapped { crate::io::DISC_TABLE_LINES } else { 0 }).saturating_sub(plane);
         match res {
             Ok(i) => {
                 let e = &self.dir.entries[i];

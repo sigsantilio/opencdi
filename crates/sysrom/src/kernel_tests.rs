@@ -2198,6 +2198,43 @@ fn a_library_of_the_system_stays_after_its_last_unlink() {
 }
 
 #[test]
+fn a_line_table_of_560_rows_takes_less_time_on_pal_without_a_cartridge() {
+    let lines = |cart: bool| {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let ci = k.cur.unwrap();
+        k.cost = true;
+        k.cart = cart.then(Default::default);
+        let mut r = k.procs[ci].as_ref().unwrap().regs;
+        (r.d[1], r.d[2], r.d[4], r.d[5]) = (0x56, 6, 560, 0);
+        let now = h.cycles();
+        k.finish(&mut h, ci, 0x8E, 0x56, r, Out::Done);
+        let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!("the call takes no time") };
+        (t - now) / h.cycles_per_line() as u64
+    };
+    // 332 and 319 by the rule for both standards
+    assert_eq!((lines(false), lines(true)), (326, 319));
+}
+
+#[test]
+fn unlinking_a_module_of_the_cartridge_rom_takes_longer() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let ci = k.cur.unwrap();
+    for (i, c) in b"math\0".iter().enumerate() {
+        h.write_u8(0x9000 + i as u32, *c);
+    }
+    let mut r = Regs::default();
+    (r.d[0], r.a[0]) = (15, 0x9000);
+    assert!(matches!(k.f_tlink(&mut h, ci, &mut r), Out::Done));
+    let i = k.dir.find_addr(r.a[2]).unwrap();
+    r.a[2] = crate::cart::ROM + 0x100;
+    (k.dir.entries[i].addr, k.dir.entries[i].links, k.extra_lines) = (r.a[2], 2, 0);
+    assert!(matches!(k.call(&mut h, ci, 0x02, &mut r), Out::Done));
+    assert_eq!(k.extra_lines, 15);
+}
+
+#[test]
 fn a_line_read_counts_its_bytes_in_a_word() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);
