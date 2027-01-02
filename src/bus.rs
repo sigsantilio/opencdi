@@ -628,7 +628,9 @@ impl CdiBus {
                 0x2013 => 0x0E,
                 0x2017 => self.scc_uart_cmd | 0x80,
                 // UART mode, clock select, transmit and receive data
-                0x2011 | 0x2015 | 0x2019 | 0x201B => 0x00,
+                0x2011 => 0x20,
+                0x2015 => 0x08,
+                0x2019 | 0x201B => 0x00,
 
                 // LIR: Line Interrupt Register (INT1/INT2)
                 0x1001 => self.scc_timer.read_byte(reg),
@@ -926,7 +928,13 @@ impl CdiBus {
                 }
                 0x2011 | 0x2015 => {} // mode and clock select have no effect
                 0x1001 => self.scc_timer.write_byte(reg, value),
-                0x2020..=0x2029 | 0x2045 | 0x2047 => self.scc_timer.write_byte(reg, value),
+                0x2020..=0x2029 | 0x2045 | 0x2047 => {
+                    // PICR2 bit 3 drops a pending transmitter interrupt
+                    if reg == 0x2047 && value & 0x08 != 0 {
+                        self.scc_uart_tx_irq = false;
+                    }
+                    self.scc_timer.write_byte(reg, value);
+                }
                 0x4000..=0x406F => {
                     let offset = (reg - 0x4000) & !1;
                     // The error register is read-only, and a status byte write clears only its own bits.

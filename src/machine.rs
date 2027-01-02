@@ -319,6 +319,8 @@ mod tests {
         bus.write_byte(0x8000_2047, 0xDD);
         bus.write_byte(0x8000_2015, 0xE6); // baud rate, no command
         assert_eq!((highest_ipl(&mut bus), bus.read_byte(0x8000_2013) & 0x05), (0, 0x04));
+        // unused bits read 1 (SCC68070 manual, April 1993, sections 11.2.1 and 11.2.2)
+        assert_eq!((bus.read_byte(0x8000_2011) & 0x20, bus.read_byte(0x8000_2015) & 0x08), (0x20, 0x08));
         bus.write_byte(0x8000_2017, 0x05);
         for b in *b"AT" {
             assert_eq!(highest_ipl(&mut bus), 5);
@@ -326,6 +328,11 @@ mod tests {
             assert_eq!(highest_ipl(&mut bus), 0);
             bus.write_byte(0x8000_2019, b);
         }
+        bus.write_byte(0x8000_2047, 0x05);
+        assert_eq!(highest_ipl(&mut bus), 5);
+        bus.write_byte(0x8000_2047, 0x0D); // bit 3 drops a pending interrupt
+        assert_eq!(highest_ipl(&mut bus), 0);
+        bus.write_byte(0x8000_2017, 0x05);
         bus.write_byte(0x8000_2017, 0x09);
         assert_eq!(highest_ipl(&mut bus), 0);
         assert_eq!(bus.uart_capture.as_deref(), Some(&b"AT"[..]));
