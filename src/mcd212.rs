@@ -1291,6 +1291,8 @@ impl Mcd212 {
         let cursor_x = (self.cursor_position & 0x3FF) as usize;
         let cursor_y = (((self.cursor_position >> 12) & 0x3FF) as i32) + (self.video_mode.vblank_lines() as i32);
         let y = (scanline as i32) - cursor_y;
+        let left = self.get_border_width();
+        let right = left + self.get_screen_width();
 
         if y >= 0 && y < 16 {
             let color = fixed_color_out(S_4BPP_DISPLAY_COLOR[color_index]);
@@ -1299,8 +1301,8 @@ impl Mcd212 {
             for x in 0..16 {
                 if (pattern & (1 << (15 - x))) != 0 {
                     for j in 0..resolution {
-                        let idx = cursor_x + x * resolution + j;
-                        if idx < 768 {
+                        let idx = left + cursor_x + x * resolution + j;
+                        if idx < right {
                             out[idx] = color;
                         }
                     }
@@ -1757,6 +1759,22 @@ mod matte_and_dc_tests {
             m.set_vsr::<0>(0x1000);
             m.process_vsr::<0>(&mut [0; 768], &mut [false; 768]);
             assert_eq!((m.get_vsr::<0>(), m.get_screen_width()), (0x1000 + bytes, shown), "CF={cf} ST={st}");
+        }
+    }
+
+    #[test]
+    fn cursor_counts_from_the_left_edge_of_a_narrow_picture() {
+        for (st, left) in [(0, 0), (CSR1W_ST_BIT, 24)] {
+            let mut m = Mcd212::new();
+            m.dcr[0] = DCR_DE_BIT | DCR_CF_BIT;
+            m.csrw[0] = st;
+            m.video_mode = VideoMode::Ntsc;
+            m.cursor_control = CURCNT_EN | 0xF;
+            m.cursor_pattern = [0xFFFF; 16];
+            m.cursor_position = 100;
+            let mut out = [0; 768];
+            m.draw_cursor(m.video_mode.vblank_lines(), &mut out);
+            assert_eq!(out.iter().position(|&p| p != 0), Some(left + 100));
         }
     }
 
