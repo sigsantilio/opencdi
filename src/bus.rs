@@ -144,8 +144,9 @@ impl CdiBus {
         self.dvc.reset();
         let has_disc = self.cdrom.is_some();
         let disc_kind = self.cdrom.as_ref().map_or(0x02, CdRom::status_kind);
+        (self.slave.has_disc, self.slave.disc_kind) = (has_disc, disc_kind);
         self.slave.reset();
-        self.slave.set_disc_inserted(has_disc, disc_kind);
+        self.slave.report_drive();
         self.scc_timer = SccTimer::new();
         self.dma = SccDma::new();
         self.scc_uart_cmd = 0;

@@ -128,8 +128,8 @@ impl SlaveHle {
         self.irq_deferred = false;
         self.reset_request = false;
         self.disc_timer = 0;
-        self.disc_state = if self.has_disc { 0x41 } else { 0x00 };
-        self.tray_open = false;
+        // A reset does not move the tray; a disc in a closed one spins up again.
+        self.disc_state = if self.tray_open { NO_DISC } else if self.has_disc { 0x41 } else { 0x00 };
     }
 
     pub fn set_disc_inserted(&mut self, inserted: bool, disc_kind: u8) {
@@ -143,7 +143,7 @@ impl SlaveHle {
     }
 
     // Drive status: the disc kind, then 0x11 with the tray open or 0x15 with it closed.
-    fn report_drive(&mut self) {
+    pub fn report_drive(&mut self) {
         self.prepare_readback(3, &[0xB0, 0x00, self.disc_state, if self.tray_open { 0x11 } else { 0x15 }], 0xB0, true);
     }
 
@@ -568,6 +568,27 @@ mod tests {
         s.write(4, 0x92);
         s.tick(4_500_000);
         assert_eq!(&s.channels[3].out_buf[..4], &[0xB0, 0x00, 0x02, 0x15]);
+    }
+
+    #[test]
+    fn a_reset_leaves_the_tray_as_it_is() {
+        let mut bus = crate::bus::CdiBus::new();
+        bus.reset_system();
+        assert_eq!(&bus.slave.channels[3].out_buf[..4], &[0xB0, 0x00, 0x00, 0x15], "empty and closed");
+        bus.slave.write(4, 0x89);
+        bus.reset_system();
+        assert_eq!(&bus.slave.channels[3].out_buf[..4], &[0xB0, 0x00, 0x03, 0x11], "empty and open");
+
+        let mut s = SlaveHle::new();
+        s.set_disc_inserted(true, 0x02);
+        s.write(4, 0x89);
+        s.reset();
+        s.tick(4_500_000);
+        assert_eq!((s.disc_state, s.tray_open), (0x03, true), "a disc in an open tray does not spin up");
+        s.write(4, 0x92);
+        s.reset();
+        s.tick(4_500_000);
+        assert_eq!((s.disc_state, s.tray_open), (0x02, false));
     }
 
     #[test]
