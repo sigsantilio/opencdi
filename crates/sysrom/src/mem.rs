@@ -93,8 +93,11 @@ fn memlog() -> bool {
     *ON.get_or_init(|| std::env::var_os("CDI_SYSROM_MEMLOG").is_some())
 }
 
+// More than any player has: a larger request cannot succeed, and the host does not build it.
+pub const MOST: u32 = 0x40_0000;
+
 pub fn round(n: u32) -> u32 {
-    n.div_ceil(GRANULE) * GRANULE
+    n.div_ceil(GRANULE).saturating_mul(GRANULE)
 }
 
 #[derive(Clone, Debug)]

@@ -39,7 +39,8 @@ fn long_flags(v: u32) -> u32 {
 
 // The digits of a number with at most `digits` of them and `after` behind the point, and the place of the point.
 fn digits(v: f64, digits: usize, after: i16) -> (String, i32) {
-    let v = v.abs();
+    // an infinite number prints as the largest one, and what is no number as zero
+    let v = if v.is_nan() { 0.0 } else { v.abs().min(f64::MAX) };
     if v == 0.0 {
         return ("0".repeat(digits.min(after.max(0) as usize)), 0);
     }
@@ -133,13 +134,13 @@ impl Kernel {
             0x1B | 0x1C => {
                 let minus = func == 0x1B && (a as i32) < 0;
                 let text = format!("{:010}\0", if minus { a.wrapping_neg() } else { a });
-                text.bytes().enumerate().for_each(|(i, c)| h.write_u8(r.a[0] + i as u32, c));
+                text.bytes().enumerate().for_each(|(i, c)| h.write_u8(r.a[0].wrapping_add(i as u32), c));
                 flags = if minus { N } else { 0 };
             }
             0x1D | 0x1E => {
                 let v = if func == 0x1D { fx } else { x };
                 let (text, exp) = digits(v, (r.d[2] & 0xFFFF) as usize, (r.d[2] >> 16) as i16);
-                text.bytes().chain([0]).enumerate().for_each(|(i, c)| h.write_u8(r.a[0] + i as u32, c));
+                text.bytes().chain([0]).enumerate().for_each(|(i, c)| h.write_u8(r.a[0].wrapping_add(i as u32), c));
                 r.d[0] = exp as u32;
                 flags = if v < 0.0 { N } else { 0 };
             }
@@ -216,7 +217,7 @@ impl Kernel {
             let ok = set.contains(c);
             if ok {
                 text.push(c);
-                r.a[0] += 1;
+                r.a[0] = r.a[0].wrapping_add(1);
             }
             ok
         };

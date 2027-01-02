@@ -74,7 +74,7 @@ const NVRAM4_AREA: u32 = 0x7FF0;
 
 impl NvWin<'_> {
     fn at(&self, a: u32) -> u32 {
-        NVRAM_BASE + 2 * (a + if self.0.mono4() { NVRAM4_SKIP } else { 0 })
+        NVRAM_BASE.wrapping_add(a.wrapping_add(if self.0.mono4() { NVRAM4_SKIP } else { 0 }).wrapping_mul(2))
     }
 }
 
@@ -393,7 +393,7 @@ impl Kernel {
                 }
                 if call == 0x80 {
                     let n = cstr(h, r.a[0], 64);
-                    r.a[0] += n.len() as u32;
+                    r.a[0] = r.a[0].wrapping_add(n.len() as u32);
                     let key = n.trim_start_matches('/').split(['/', '@']).next().unwrap_or("").to_string();
                     let i = match self.io.dev_names.iter().position(|d| *d == key) {
                         Some(i) => i,
@@ -412,7 +412,7 @@ impl Kernel {
                     };
                     let e = self.io.dev_table + i as u32 * 0x12;
                     let u = h.read_u16(e + 16);
-                    h.write_u16(e + 16, u + 1);
+                    h.write_u16(e + 16, u.wrapping_add(1));
                     if key == "cd" && u == 0 {
                         self.io.remount = true;
                         if !h.mono4() {
@@ -569,7 +569,7 @@ impl Kernel {
                     }
                     // Green Book VII.2.4.2: E$CEF for a name that exists, d2 the initial size; the size counts with and without mode bit 5
                     (Some(_), true) => {
-                        r.a[0] += name.len() as u32;
+                        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                         return Out::Err(E_CEF);
                     }
                     (None, true) => match nrf::create(&mut w, &f, r.d[1] as u8) {
@@ -588,7 +588,7 @@ impl Kernel {
                     },
                     // A failed open still moves a0 past the name.
                     (None, false) => {
-                        r.a[0] += name.len() as u32;
+                        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                         // 195 lines there, 166 with a cartridge
                         if h.mono4() {
                             self.extra_lines += if self.cart.is_some() { 7 } else { 10 };
@@ -603,13 +603,13 @@ impl Kernel {
                 match (made, create || p.is_empty()) {
                     (Some(_), true) => return Out::Err(E_CEF),
                     (None, false) => {
-                        r.a[0] += name.len() as u32;
+                        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                         return Out::Err(E_PNNF);
                     }
                     (Some(pi), false) => {
                         self.io.dup(pi);
                         r.d[0] = self.alloc_path_no(ci, pi);
-                        r.a[0] += name.len() as u32;
+                        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                         return Out::Done;
                     }
                     (None, true) => {}
@@ -619,7 +619,7 @@ impl Kernel {
             }
             Target::CdPath(p) => {
                 let Some(vol) = self.io.vol.clone() else {
-                    r.a[0] += name.len() as u32;
+                    r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                     return Out::Err(E_PNNF);
                 };
                 if create {
@@ -664,7 +664,7 @@ impl Kernel {
                     None => {
                         // more than the directory's read and a missing NVRAM name
                         self.extra_lines += self.new_dir_lines(h, &p, false) + if self.cart.is_some() { 33 } else { 30 };
-                        r.a[0] += name.len() as u32;
+                        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                         return Out::Err(E_PNNF);
                     }
                 }
@@ -700,11 +700,12 @@ impl Kernel {
         // The path number fills the whole of d0 (a title may keep it as a long).
         r.d[0] = n;
         // observed (400 opens in the logs of both boards): behind the name, but behind `/cd` for `/cd@` and behind the slash for `/ap`
-        r.a[0] += match name.as_str() {
+        let past = match name.as_str() {
             "/cd@" | "cd@" => name.len() as u32 - 1,
             "/ap" => 1,
             _ => name.len() as u32,
         };
+        r.a[0] = r.a[0].wrapping_add(past);
         Out::Done
     }
 
@@ -722,7 +723,7 @@ impl Kernel {
             return Out::Err(E_EOF);
         }
         let out: Vec<u8> = data.drain(..n.min(data.len())).collect();
-        out.iter().enumerate().for_each(|(i, &b)| h.write_u8(r.a[0] + i as u32, b));
+        out.iter().enumerate().for_each(|(i, &b)| h.write_u8(r.a[0].wrapping_add(i as u32), b));
         r.d[1] = out.len() as u32;
         Out::Done
     }
@@ -740,7 +741,7 @@ impl Kernel {
         }
         let mut n = 0;
         while n < r.d[1] {
-            let b = h.read_u8(r.a[0] + n);
+            let b = h.read_u8(r.a[0].wrapping_add(n));
             data.push(b);
             n += 1;
             if line && b == b'\r' {
@@ -895,7 +896,7 @@ impl Kernel {
             self.extra_lines += line_lines + match (self.cart.is_some(), h.mono4()) { (_, true) => 2, (true, false) => 1, _ => 0 };
         }
         for (i, &b) in data.iter().enumerate() {
-            h.write_u8(r.a[0] + i as u32, b);
+            h.write_u8(r.a[0].wrapping_add(i as u32), b);
         }
         r.d[1] = data.len() as u32;
         if let Some(p) = self.io.paths[pi].as_mut() {
@@ -928,7 +929,7 @@ impl Kernel {
     fn io_delete(&mut self, h: &mut dyn Host, r: &mut Regs) -> Out {
         let name = cstr(h, r.a[0], 64);
         let Target::Nv(f) = resolve(&name) else { return Out::Err(E_UNKSVC) };
-        r.a[0] += name.len() as u32;
+        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
         let mut w = NvWin(h);
         let Some(a) = nrf::find(&mut w, &f) else { return Out::Err(E_PNNF) };
         // OS-9 Technical Manual: E$Share for the delete of an open file
@@ -946,7 +947,7 @@ impl Kernel {
 
     fn io_write(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs, line: bool) -> Out {
         let Some(pi) = self.path_of(ci, r.d[0]) else { return Out::Err(E_BPNUM) };
-        let n = r.d[1];
+        let n = r.d[1].min(crate::mem::MOST);
         let dev = self.io.paths[pi].as_ref().unwrap().dev.clone();
         match dev {
             Dev::NvrFile { addr, pos } => {
@@ -954,7 +955,7 @@ impl Kernel {
                 if n > NVRAM4_AREA {
                     return Out::Err(E_WRITE);
                 }
-                let mut data: Vec<u8> = (0..n).map(|i| h.read_u8(r.a[0] + i)).collect();
+                let mut data: Vec<u8> = (0..n).map(|i| h.read_u8(r.a[0].wrapping_add(i))).collect();
                 // Green Book VII.2.4.7: I$WriteLn ends with a carriage return
                 if let Some(i) = data.iter().position(|&b| line && b == b'\r') {
                     data.truncate(i + 1);
@@ -999,8 +1000,8 @@ impl Kernel {
         }
         if let Some(Dev::Serial { opts }) = self.io.paths[pi].as_mut().map(|p| &mut p.dev) {
             match (code, set) {
-                (0x00, true) => (0..opts.len()).for_each(|i| opts[i] = h.read_u8(r.a[0] + i as u32)),
-                (0x00, false) => (0..opts.len()).for_each(|i| h.write_u8(r.a[0] + i as u32, opts[i])),
+                (0x00, true) => (0..opts.len()).for_each(|i| opts[i] = h.read_u8(r.a[0].wrapping_add(i as u32))),
+                (0x00, false) => (0..opts.len()).for_each(|i| h.write_u8(r.a[0].wrapping_add(i as u32), opts[i])),
                 // observed (WEB-i, 60,000 polls on the 220): no byte ever waits
                 (0x01, false) => return Out::Err(E_NOTRDY),
                 _ => {}
@@ -1042,7 +1043,7 @@ impl Kernel {
                 let from = match dev { Dev::NvrFile { addr, .. } if code == 0x0F => addr + 45, _ => r.d[3] };
                 for i in 0..(r.d[2] & 0xFFFF).min(256) {
                     let b = NvWin(h).get(from + i);
-                    h.write_u8(r.a[0] + i, if i < 16 { b } else { 0 });
+                    h.write_u8(r.a[0].wrapping_add(i), if i < 16 { b } else { 0 });
                 }
                 return Out::Done;
             }
@@ -1065,21 +1066,21 @@ impl Kernel {
             (0x00, Dev::NvrFile { .. } | Dev::Nvr { .. } | Dev::Cd { .. }) if set => return Out::Done,
             (0x00, Dev::NvrFile { .. } | Dev::Nvr { .. } | Dev::Cd { .. }) => {
                 for i in 0..128 {
-                    h.write_u8(r.a[0] + i, 0);
+                    h.write_u8(r.a[0].wrapping_add(i), 0);
                 }
                 if !matches!(dev, Dev::Cd { .. }) {
                     // Device type, not contiguous, size of the NVRAM; observed: cdinterlink takes the size from the word at 2 of the device path
                     h.write_u8(r.a[0], 0x0A);
                     let size = nrf::Store::area(&mut NvWin(h));
-                    h.write_u16(r.a[0] + 2, size as u16);
+                    h.write_u16(r.a[0].wrapping_add(2), size as u16);
                 }
                 // Green Book figure VII.24 (device class 5, bytes per error bit, discs, channel mask, file name); the library reads a directory only from class 1 or 5
                 if let Dev::Cd { e, .. } = &dev {
                     for (i, b) in [(0, 5), (2, 2), (3, 1), (14, 0xFF), (15, 0xFF), (16, 0xFF), (17, 0xFF)] {
-                        h.write_u8(r.a[0] + i, b);
+                        h.write_u8(r.a[0].wrapping_add(i), b);
                     }
                     for (i, b) in e.name.bytes().take(32).enumerate() {
-                        h.write_u8(r.a[0] + 18 + i as u32, b);
+                        h.write_u8(r.a[0].wrapping_add(18 + i as u32), b);
                     }
                 }
                 return Out::Done;
@@ -1090,7 +1091,7 @@ impl Kernel {
             (0x3A, _) if set => {
                 // Green Book VII.3.1.5.4 (SS_ReadTOC: d2 bytes, a0 buffer); 5 bytes for A0, A1, A2 and each track, the rest of the buffer left alone
                 for (i, b) in h.toc().into_iter().flatten().take(r.d[2] as usize).enumerate() {
-                    h.write_u8(r.a[0] + i as u32, b);
+                    h.write_u8(r.a[0].wrapping_add(i as u32), b);
                 }
                 self.extra_lines = if h.mono4() { 5240 } else { 1320 };
                 return Out::Done;

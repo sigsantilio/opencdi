@@ -96,8 +96,8 @@ impl Kernel {
             if code == 0xFFFF {
                 break;
             }
-            let off = h.read_u16(a + 2) as i16 as i32;
-            let routine = (a as i32 + 4 + off) as u32;
+            let off = h.read_u16(a.wrapping_add(2)) as i16 as i32;
+            let routine = a.wrapping_add(4).wrapping_add_signed(off);
             let idx = (code & 0xFF) as u32;
             h.write_u32(sys + idx * 4, routine);
             let t = self.svc.as_mut().unwrap();
@@ -107,7 +107,7 @@ impl Kernel {
                 t.a3[idx as usize][1] = r.a[3];
             }
             t.owner = ci;
-            a += 4;
+            a = a.wrapping_add(4);
         }
         Out::Done
     }
@@ -134,7 +134,7 @@ impl Kernel {
     }
 
     fn push_long(h: &mut dyn Host, sp: &mut u32, v: u32) {
-        *sp -= 4;
+        *sp = sp.wrapping_sub(4);
         h.write_u32(*sp, v);
     }
 
@@ -163,7 +163,7 @@ impl Kernel {
         let (addr, hdr) = (self.dir.entries[i].addr, self.dir.entries[i].hdr.clone());
         let extra = r.d[1];
         // The handler's static storage comes from general memory, from the top, without extra bytes
-        let Some((base, size)) = self.mem.alloc_user(0, (hdr.mem + extra).max(1)) else { return Out::Err(E_MEMFUL) };
+        let Some((base, size)) = self.mem.alloc_user(0, hdr.mem.saturating_add(extra).max(1)) else { return Out::Err(E_MEMFUL) };
         for o in 0..size {
             h.write_u8(base + o, 0);
         }
@@ -172,7 +172,7 @@ impl Kernel {
         let entry = addr + hdr.exec;
         self.procs[ci].as_mut().unwrap().traps[trap] = Some(TrapBind { entry, a6, block: (base, size), answered: answered_functions(&name) });
         let init = h.read_u32(addr + 0x48);
-        r.a[0] += name.len() as u32;
+        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
         if init == 0 || self.stubs.0 == 0 {
             r.a[1] = entry;
             r.a[2] = addr;

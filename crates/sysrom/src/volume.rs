@@ -151,7 +151,7 @@ impl Volume {
 
     // Reads `len` bytes of a Form 1 file from byte `pos`.
     pub fn read(&self, d: &mut dyn Disc, e: &DirEntry, pos: u32, len: u32) -> Vec<u8> {
-        let end = (pos + len).min(e.size);
+        let end = pos.saturating_add(len).min(e.size);
         let mut out = Vec::new();
         let mut at = pos;
         let mut s = [0u8; SECTOR_DATA];

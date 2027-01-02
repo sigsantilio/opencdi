@@ -330,7 +330,7 @@ pub fn cstr(h: &mut dyn Host, mut a: u32, max: usize) -> String {
             break;
         }
         s.push((c & 0x7F) as char);
-        a += 1;
+        a = a.wrapping_add(1);
     }
     s
 }
@@ -347,7 +347,7 @@ pub const ALARM_BYTES: u32 = 0x80;
 // What is left of a sleep that a signal ends: a time asked in 1/256 s comes back in that unit, 0x80000001 as it was; the conversion of longer ones is inferred.
 fn sleep_rest(asked: u32, ticks: u32) -> u32 {
     match asked >> 31 {
-        1 if ticks > 0 => 0x8000_0000 | (ticks * 256).div_ceil(100).min(asked & 0x7FFF_FFFF),
+        1 if ticks > 0 => 0x8000_0000 | ((ticks as u64 * 256).div_ceil(100).min(0x7FFF_FFFF) as u32).min(asked & 0x7FFF_FFFF),
         _ => ticks,
     }
 }
@@ -438,9 +438,14 @@ impl Kernel {
     }
 
     pub fn on_trap(&mut self, h: &mut dyn Host, trap: u8) {
-        if trap == crate::stubrom::TRAP_BOOT {
-            self.boot(h);
-            return;
+        if trap == crate::stubrom::TRAP_BOOT && h.pc() >= crate::layout::ROM_BASE {
+            if self.globals == 0 {
+                return self.boot(h);
+            }
+            // a program went through the reset code: every program ends, and the emulator starts the disc again
+            self.procs.iter_mut().skip(BOOT_PID as usize).flatten().for_each(|p| p.state = State::Dead(0));
+            self.busy = None;
+            return self.schedule(h);
         }
         let Some(ci) = self.cur else {
             return;
@@ -1915,7 +1920,7 @@ impl Kernel {
     // Allocates the data area and builds the entry registers (OS-9 Technical Manual figure 2-3).
     pub fn make_regs(&mut self, h: &mut dyn Host, pid: u16, ent: usize, params: &[u8], extra: u32, npaths: u32, prio: u16) -> Result<(Regs, (u32, u32)), u16> {
         let e = &self.dir.entries[ent];
-        let total = crate::mem::round(e.hdr.mem + e.hdr.stack + params.len() as u32 + extra);
+        let total = crate::mem::round(e.hdr.mem.saturating_add(e.hdr.stack).saturating_add(params.len() as u32).saturating_add(extra));
         // With a large module in plane A the data area of the next program lies in plane B, the plane with more free memory
         let first = if self.cart.is_some() { crate::cart::RAM_COLOR } else { 0 };
         let (base, size) = self.mem.alloc_low_user(first, total).or_else(|| self.mem.alloc_low_user(0, total)).ok_or(E_MEMFUL)?;
@@ -1955,9 +1960,9 @@ impl Kernel {
         };
         if hdr.idata != 0 {
             let (dest, n) = (h.read_u32(addr + hdr.idata), h.read_u32(addr + hdr.idata + 4));
-            for i in 0..n {
+            for i in 0..n.min(hdr.size) {
                 let b = h.read_u8(addr + hdr.idata + 8 + i);
-                h.write_u8(base + dest + i, b);
+                h.write_u8(base.wrapping_add(dest).wrapping_add(i), b);
             }
         }
         if hdr.irefs == 0 {
@@ -1969,7 +1974,8 @@ impl Kernel {
                 let ms = h.read_u16(at) as u32;
                 let cnt = h.read_u16(at + 2);
                 at += 4;
-                if ms == 0 && cnt == 0 {
+                // a title may have overwritten the module: its table ends with the module at the latest
+                if ms == 0 && cnt == 0 || at >= addr.saturating_add(hdr.size) {
                     break;
                 }
                 for _ in 0..cnt {
@@ -2266,9 +2272,9 @@ impl Kernel {
                 let Some((id, _)) = self.mem.alloc_user(0, ALARM_BYTES) else { return Out::Err(E_MEMFUL) };
                 // a caller in system state names a register image at a0 (d0 to a7, status word, program counter) and gets a call of its routine (OS-9 Technical Manual, F$Alarm in system state)
                 let routine = r.sup.then(|| {
-                    let mut n = Regs { sup: true, pc: h.read_u32(r.a[0] + 0x42), ..Default::default() };
+                    let mut n = Regs { sup: true, pc: h.read_u32(r.a[0].wrapping_add(0x42)), ..Default::default() };
                     for i in 0..8 {
-                        n.d[i] = h.read_u32(r.a[0] + i as u32 * 4);
+                        n.d[i] = h.read_u32(r.a[0].wrapping_add(i as u32 * 4));
                         n.a[i] = h.read_u32(r.a[0] + 0x20 + i as u32 * 4);
                     }
                     n.a[6] = self.globals;
@@ -2456,7 +2462,7 @@ impl Kernel {
             }
         }
         for (k, a) in img.iter().enumerate() {
-            h.write_u8(r.a[0] + k as u32, *a);
+            h.write_u8(r.a[0].wrapping_add(k as u32), *a);
         }
         Out::Done
     }
@@ -2572,7 +2578,7 @@ impl Kernel {
                     Some(e) => {
                         e.links += 1;
                         r.d[0] = e.id;
-                        r.a[0] += name.len() as u32;
+                        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                         Out::Done
                     }
                     None => Out::Err(E_EVNF),
@@ -2595,7 +2601,7 @@ impl Kernel {
                 // Value from d0, wait increment d2.w, signal increment d3.w
                 self.events.push(Event { id, name: name.clone(), value: r.d[0] as i32, links: 1, wait_inc: r.d[2] as i16 as i32, sig_inc: r.d[3] as i16 as i32 });
                 r.d[0] = id;
-                r.a[0] += name.len() as u32;
+                r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                 Out::Done
             }
             3 => {
@@ -2606,7 +2612,7 @@ impl Kernel {
                     return Out::Err(E_EVBUSY);
                 }
                 let id = self.events.remove(i).id;
-                r.a[0] += name.len() as u32;
+                r.a[0] = r.a[0].wrapping_add(name.len() as u32);
                 // A process that waits for the deleted event goes on with E$EvntID
                 for (_, p) in self.procs.iter_mut().enumerate().filter(|(n, _)| *n != ci) {
                     let Some(p) = p else { continue };
@@ -2731,6 +2737,9 @@ impl Kernel {
         let name = cstr(h, r.a[0], 64);
         if self.dir.find(&name).is_some() {
             return Out::Err(E_KWNMOD);
+        }
+        if r.d[0] > crate::mem::MOST {
+            return Out::Err(E_MEMFUL);
         }
         let body = vec![0u8; r.d[0] as usize];
         // 117 to 135 lines plus 0.29 per byte; a name that exists already returns after 25; 2 lines more for each one made before
@@ -2924,7 +2933,7 @@ impl Kernel {
     fn f_gblkmp(&mut self, h: &mut dyn Host, r: &mut Regs) -> Out {
         let free: Vec<(u32, u32)> = self.mem.banks.iter().filter(|b| !b.sys).flat_map(|b| b.free_list()).collect();
         let list = free.iter().flat_map(|f| [f.0, f.1]).chain([0]);
-        list.take(r.d[1] as usize / 4).enumerate().for_each(|(i, v)| h.write_u32(r.a[0] + i as u32 * 4, v));
+        list.take(r.d[1] as usize / 4).enumerate().for_each(|(i, v)| h.write_u32(r.a[0].wrapping_add(i as u32 * 4), v));
         // observed (HAL90 and Demo Disc 1.2 with a cartridge on both boards): 0x1FF600 bytes at start-up; without one the half of it is inferred
         let total = if self.cart.is_some() { 0x1F_F600 } else { 0xF_F600 };
         (r.d[0], r.d[1], r.d[2], r.d[3]) = (0x10, free.len() as u32, total, free.iter().map(|f| f.1).sum());
@@ -2989,16 +2998,16 @@ impl Kernel {
     pub(crate) fn fork_lines(&self, h: &mut dyn Host, module: u32, block: u32) -> u64 {
         let (data, refs) = (h.read_u32(module + 0x40), h.read_u32(module + 0x44));
         let size = h.read_u32(module + 4);
-        let bytes = if data == 0 || data >= size { 0 } else { h.read_u32(module + data + 4) as u64 };
+        let bytes = if data == 0 || data >= size { 0 } else { h.read_u32(module.wrapping_add(data).wrapping_add(4)) as u64 };
         let (mut at, mut pointers) = (refs, 0);
         // two lists (code and data pointers), each groups of high word, count and low words, ended by a zero long
         for _ in 0..2 {
-            while refs != 0 && at + 4 <= size && h.read_u32(module + at) != 0 {
-                let n = h.read_u16(module + at + 2) as u32;
+            while refs != 0 && at.saturating_add(4) <= size && h.read_u32(module.wrapping_add(at)) != 0 {
+                let n = h.read_u16(module.wrapping_add(at + 2)) as u32;
                 pointers += n as u64;
-                at += 4 + 2 * n;
+                at = at.saturating_add(4 + 2 * n);
             }
-            at += 4;
+            at = at.saturating_add(4);
         }
         // With the cartridge the same rate as F$Chain
         let rate = if self.cart.is_some() { CHAIN_BYTES_PER_LINE } else { FORK_BYTES_PER_LINE };
@@ -3010,7 +3019,7 @@ impl Kernel {
     // Clearing 136 bytes a line with a cartridge and 104 without, initialized data 170 and 117
     pub(crate) fn chain_lines(&self, h: &mut dyn Host, module: u32, block: u32) -> u64 {
         let (data, size) = (h.read_u32(module + 0x40), h.read_u32(module + 4));
-        let bytes = if data == 0 || data >= size { 0 } else { h.read_u32(module + data + 4) as u64 };
+        let bytes = if data == 0 || data >= size { 0 } else { h.read_u32(module.wrapping_add(data).wrapping_add(4)) as u64 };
         let (clear, copy) = if self.cart.is_some() { (CHAIN_BYTES_PER_LINE, 170) } else { (104, 117) };
         CHAIN_START_LINES + block as u64 / clear + bytes / copy
     }
@@ -3028,9 +3037,12 @@ impl Kernel {
                 None => return Out::Err(E_MNF),
             },
         };
-        self.dir.entries[ent].links += 1;
         let psize = r.d[2];
-        let params: Vec<u8> = (0..psize).map(|i| h.read_u8(r.a[1] + i)).collect();
+        if psize > crate::mem::MOST {
+            return Out::Err(E_MEMFUL);
+        }
+        self.dir.entries[ent].links += 1;
+        let params: Vec<u8> = (0..psize).map(|i| h.read_u8(r.a[1].wrapping_add(i))).collect();
         let npaths = (r.d[3] & 0xFFFF) as usize;
         let prio = if (r.d[4] & 0xFFFF) == 0 { self.procs[ci].as_ref().unwrap().prio } else { r.d[4] as u16 };
         let pid = if chain { ci } else { self.new_pid() };

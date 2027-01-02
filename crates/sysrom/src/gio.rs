@@ -146,7 +146,7 @@ impl Kernel {
     pub fn f_findpd(&mut self, h: &mut dyn Host, r: &mut Regs) -> Out {
         let n = r.d[0] & 0xFFFF;
         let count = h.read_u16(r.a[0]) as u32;
-        let pd = if n > 0 && n < count { h.read_u32(r.a[0] + 4 * n) } else { 0 };
+        let pd = if n > 0 && n < count { h.read_u32(r.a[0].wrapping_add(4 * n)) } else { 0 };
         if pd == 0 {
             // An empty slot is a bad path number.
             return Out::Err(crate::err::E_BPNUM);

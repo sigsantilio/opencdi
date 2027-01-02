@@ -745,7 +745,7 @@ impl Kernel {
             3 => {
                 g.hit = (hh, vv);
                 for i in 0..16 {
-                    g.pattern[i] = h.read_u16(r.a[0] + i as u32 * 2);
+                    g.pattern[i] = h.read_u16(r.a[0].wrapping_add(i as u32 * 2));
                 }
             }
             4 => g.color = r.d[3],
@@ -833,7 +833,7 @@ impl Kernel {
                     return Out::Err(E_DCPRM);
                 }
                 for k in 0..n {
-                    let v = h.read_u32(r.a[0] + k * 4);
+                    let v = h.read_u32(r.a[0].wrapping_add(k * 4));
                     self.put_fct(h, i, start + k, v);
                 }
                 // A shown table costs by its length up to a stop word (32, 150, 200, 350 entries: 21, 39, 53, 76 lines) and a little by the entries written, a hidden one by the entries only; a stop word early in the table shortens it
@@ -1103,7 +1103,7 @@ impl Kernel {
                 }
                 for k in 0..n {
                     let v = h.read_u32(f.entry(0, start + k));
-                    h.write_u32(r.a[0] + k * 4, v);
+                    h.write_u32(r.a[0].wrapping_add(k * 4), v);
                 }
                 Out::Done
             }

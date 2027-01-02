@@ -165,7 +165,7 @@ impl Kernel {
             _ => return Out::Err(E_BPNUM),
         };
         self.log(&format!("f={} l={} start play lbn {lbn} pcb {:06X}", h.field() + 1, h.scanline(), r.a[0]));
-        self.plays.push(Play { pid: ci as u16, pcb: r.a[0], path: pi, lbn, start: lbn, at: lbn, sound: false, sound_end: 0, next_due: Self::first_sector(h), filled: HashMap::new(), counted: h.read_u32(r.a[0] + 4) != 0, kind: Sector::Skipped });
+        self.plays.push(Play { pid: ci as u16, pcb: r.a[0], path: pi, lbn, start: lbn, at: lbn, sound: false, sound_end: 0, next_due: Self::first_sector(h), filled: HashMap::new(), counted: h.read_u32(r.a[0].wrapping_add(4)) != 0, kind: Sector::Skipped });
         // The call takes 43 to 44 lines there, 36 to 38 with a cartridge, 15 on the 220
         if h.mono4() {
             self.extra_lines += if self.cart.is_some() { 23 } else { 28 };
@@ -181,7 +181,7 @@ impl Kernel {
             if left > ABORT_ALARM_LEFT && !self.ucm.volume_set && self.cart.is_none() && !h.mono4() {
                 self.extra_lines += ABORT_ALARM_LINES;
             }
-            let signal = h.read_u16(self.plays[0].pcb + 2) != 0;
+            let signal = h.read_u16(self.plays[0].pcb.wrapping_add(2)) != 0;
             self.abort_play(h, ci, 0);
             self.extra_lines += self.map_wait_490(h);
             // The title's handler starts 19 to 24 lines after the call, 2 to 4 later than ours did
@@ -248,10 +248,10 @@ impl Kernel {
     pub fn abort_play(&mut self, h: &mut dyn Host, ci: usize, i: usize) {
         let p = self.plays.remove(i);
         self.end_play_position(&p);
-        let sig = h.read_u16(p.pcb + 2);
+        let sig = h.read_u16(p.pcb.wrapping_add(2));
         let stat = h.read_u16(p.pcb) | 0x8100;
         h.write_u16(p.pcb, stat);
-        h.write_u16(p.pcb + 2, E_ABORT);
+        h.write_u16(p.pcb.wrapping_add(2), E_ABORT);
         if sig != 0 {
             if let Some(pr) = self.procs[ci].as_mut() {
                 pr.pending.push_back(sig);
@@ -338,10 +338,10 @@ impl Kernel {
         let mut raw = [0u8; SECTOR_RAW];
         let pcb = p.pcb;
         // A title may write 0 to PCB_Rec of a running one-record play; the play then ends, PCB_Stat bit 8 set and the PCB signal sent, without an end-of-record sector.
-        if p.counted && h.read_u32(pcb + 4) == 0 {
+        if p.counted && h.read_u32(pcb.wrapping_add(4)) == 0 {
             let stat = h.read_u16(pcb) | 0x100;
             h.write_u16(pcb, stat);
-            let sig = h.read_u16(pcb + 2);
+            let sig = h.read_u16(pcb.wrapping_add(2));
             if sig != 0 {
                 sigs.push(sig);
             }
@@ -350,8 +350,8 @@ impl Kernel {
         if !h.read_sector(p.lbn, &mut raw) {
             let stat = h.read_u16(pcb) | 0x8100;
             h.write_u16(pcb, stat);
-            let sig = h.read_u16(pcb + 2);
-            h.write_u16(pcb + 2, E_ABORT);
+            let sig = h.read_u16(pcb.wrapping_add(2));
+            h.write_u16(pcb.wrapping_add(2), E_ABORT);
             if sig != 0 {
                 sigs.push(sig);
             }
@@ -360,7 +360,7 @@ impl Kernel {
         p.lbn += 1;
         let (ch, sm, coding) = (raw[17] as u32, raw[18], raw[19]);
         if std::env::var_os("CDI_SYSROM_PLAYLOG").is_some() {
-            eprintln!("sysrom: sector {} file {} ch {} sm {:02X} coding {:02X} chan mask {:08X}", p.lbn - 1, raw[16], ch, sm, coding, h.read_u32(pcb + 8));
+            eprintln!("sysrom: sector {} file {} ch {} sm {:02X} coding {:02X} chan mask {:08X}", p.lbn - 1, raw[16], ch, sm, coding, h.read_u32(pcb.wrapping_add(8)));
         }
         // A trigger sector (submode bit 4) puts its submode in PCB_Stat and sends the PCB signal whatever its channel, and the play goes on.
         // The PCL signal goes out before the PCB trigger signal of the same sector.
@@ -368,14 +368,14 @@ impl Kernel {
         if sm & 0x10 != 0 {
             let stat = (h.read_u16(pcb) & 0xFF00) | sm as u16;
             h.write_u16(pcb, stat);
-            let sig = h.read_u16(pcb + 2);
+            let sig = h.read_u16(pcb.wrapping_add(2));
             if sig != 0 {
                 trigger = Some(sig);
             }
         }
         let signalled = trigger.is_some();
         p.kind = Sector::Skipped;
-        if ch >= 32 || (h.read_u32(pcb + 8) >> ch) & 1 == 0 {
+        if ch >= 32 || (h.read_u32(pcb.wrapping_add(8)) >> ch) & 1 == 0 {
             sigs.extend(trigger);
             return Self::end_of_file(h, pcb, sm, signalled, sigs);
         }
@@ -385,7 +385,7 @@ impl Kernel {
         p.kind = Sector::Heard;
         p.sound = audio;
         let mut to_memory = true;
-        let to_audio = (h.read_u16(pcb + 12) >> ch.min(15)) & 1 == 1;
+        let to_audio = (h.read_u16(pcb.wrapping_add(12)) >> ch.min(15)) & 1 == 1;
         if audio && ch < 16 && to_audio {
             let stereo = (coding & 3) == 1;
             let eight = (coding & 0x30) == 0x10;
@@ -407,8 +407,8 @@ impl Kernel {
                     p.lbn -= 1;
                     p.sound = false;
                     h.write_u16(pcb, 0x8100 | sm as u16);
-                    let sig = h.read_u16(pcb + 2);
-                    h.write_u16(pcb + 2, crate::err::E_READ);
+                    let sig = h.read_u16(pcb.wrapping_add(2));
+                    h.write_u16(pcb.wrapping_add(2), crate::err::E_READ);
                     if sig != 0 {
                         sigs.push(sig);
                     }
@@ -421,15 +421,15 @@ impl Kernel {
         }
         sigs.extend(trigger);
         if sm & 1 != 0 {
-            let rec = h.read_u32(pcb + 4).saturating_sub(1);
-            h.write_u32(pcb + 4, rec);
+            let rec = h.read_u32(pcb.wrapping_add(4)).saturating_sub(1);
+            h.write_u32(pcb.wrapping_add(4), rec);
             if rec == 0 {
                 let stat = h.read_u16(pcb) | 0x100;
                 h.write_u16(pcb, stat);
             }
             // The PCB signal is sent at every end-of-record sector, and the play ends when the count reaches 0.
             // A sector that is both trigger and end of record sends the PCB signal once.
-            let sig = h.read_u16(pcb + 2);
+            let sig = h.read_u16(pcb.wrapping_add(2));
             if sig != 0 && !signalled {
                 sigs.push(sig);
             }
@@ -448,7 +448,7 @@ impl Kernel {
         }
         let stat = h.read_u16(pcb) | 0x100;
         h.write_u16(pcb, stat);
-        let sig = h.read_u16(pcb + 2);
+        let sig = h.read_u16(pcb.wrapping_add(2));
         if sig != 0 && !signalled {
             sigs.push(sig);
         }

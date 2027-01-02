@@ -994,7 +994,7 @@ fn interrupt_routines_on_one_vector_are_polled_until_one_clears_carry() {
 }
 
 // A started title program that only loops, and a caller for its system calls.
-fn started() -> (TestHost, Kernel) {
+pub fn started() -> (TestHost, Kernel) {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     k.try_start(&mut h);
     (h, k)
@@ -3344,4 +3344,15 @@ fn a_copied_sector_signals_sooner_with_a_cartridge_and_the_players_driver() {
     };
     assert_eq!((lost(false, 1), lost(true, 1)), (23.8, 21.0));
     assert_eq!(lost(true, 0), 16.0, "without a signal as before");
+}
+
+// A program in system state that goes through the reset code starts the player anew on the original.
+#[test]
+fn a_jump_through_the_reset_code_ends_the_title() {
+    let (mut h, mut k) = started();
+    h.run_lines(&mut k, 20);
+    assert!(!k.title_ended());
+    h.cpu.pc = crate::layout::ROM_BASE + 0x416;
+    k.on_trap(&mut h, crate::stubrom::TRAP_BOOT);
+    assert!(k.title_ended() && k.cur.is_none());
 }

@@ -4,6 +4,8 @@ use crate::host::*;
 use crate::kernel::{cstr, Kernel, Out};
 
 pub const CIO_TRAP: u8 = 13;
+// Longest text the formatted calls read or build.
+const TEXT_MOST: usize = 0x8000;
 pub const CIO_VERSION_CLEAR: u16 = 0;
 pub const MATH_TRAP: u8 = 15;
 
@@ -44,7 +46,7 @@ impl Kernel {
         let e = &self.dir.entries[i];
         r.a[1] = e.addr + e.hdr.exec;
         r.a[2] = e.addr;
-        r.a[0] += name.len() as u32;
+        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
         Out::Done
     }
 
@@ -63,7 +65,7 @@ impl Kernel {
         let e = &self.dir.entries[i];
         r.a[1] = e.addr + e.hdr.exec;
         r.a[2] = e.addr;
-        r.a[0] += name.len() as u32;
+        r.a[0] = r.a[0].wrapping_add(name.len() as u32);
         Out::Done
     }
 
@@ -91,7 +93,7 @@ impl Kernel {
     }
 
     fn stack_arg(h: &mut dyn Host, r: &Regs, n: u32) -> u32 {
-        h.read_u32(r.a[7] + 4 + n * 4)
+        h.read_u32(r.a[7].wrapping_add(4 + n * 4))
     }
 
     // A call that a cartridge's driver answers: its result comes in cio_result; observed (Lucky Luke opens and closes /mv and /ma through the library).
@@ -325,20 +327,21 @@ impl Kernel {
     // sscanf(string, format, pointers ...): the count of values stored, or -1 when the string ends before the first; the conversions of the public C library (d i u x o s c, a width, `*`, `h` and `l`).
     fn cio_sscanf(h: &mut dyn Host, r: &Regs) -> u32 {
         let (mut s, mut f, mut arg, mut n) = (r.d[0], r.d[1], 0, 0u32);
-        loop {
+        // no end within this many steps: the text lies outside memory
+        for _ in 0..TEXT_MOST {
             let c = h.read_u8(f);
-            f += 1;
+            f = f.wrapping_add(1);
             match c {
                 0 => return n,
                 b'%' => {}
                 c if c.is_ascii_whitespace() => {
                     while h.read_u8(s).is_ascii_whitespace() {
-                        s += 1;
+                        s = s.wrapping_add(1);
                     }
                     continue;
                 }
                 c if c == h.read_u8(s) => {
-                    s += 1;
+                    s = s.wrapping_add(1);
                     continue;
                 }
                 _ => return n,
@@ -346,24 +349,24 @@ impl Kernel {
             let mut c = h.read_u8(f);
             let skip = c == b'*';
             if skip {
-                f += 1;
+                f = f.wrapping_add(1);
                 c = h.read_u8(f);
             }
             let mut width = 0;
             while c.is_ascii_digit() {
-                width = width * 10 + (c - b'0') as u32;
-                f += 1;
+                width = (width * 10 + (c - b'0') as u32).min(4096);
+                f = f.wrapping_add(1);
                 c = h.read_u8(f);
             }
             let short = c == b'h';
             if matches!(c, b'h' | b'l') {
-                f += 1;
+                f = f.wrapping_add(1);
                 c = h.read_u8(f);
             }
-            f += 1;
+            f = f.wrapping_add(1);
             if c != b'c' {
                 while h.read_u8(s).is_ascii_whitespace() {
-                    s += 1;
+                    s = s.wrapping_add(1);
                 }
             }
             if h.read_u8(s) == 0 {
@@ -392,7 +395,7 @@ impl Kernel {
                     break;
                 }
                 text.push(b);
-                s += 1;
+                s = s.wrapping_add(1);
             }
             let to = if skip { 0 } else { Self::stack_arg(h, r, arg) };
             arg += !skip as u32;
@@ -400,7 +403,7 @@ impl Kernel {
                 if c == b's' {
                     text.push(0);
                 }
-                text.iter().enumerate().filter(|_| !skip).for_each(|(i, &b)| h.write_u8(to + i as u32, b));
+                text.iter().enumerate().filter(|_| !skip).for_each(|(i, &b)| h.write_u8(to.wrapping_add(i as u32), b));
             } else {
                 let Ok(v) = i64::from_str_radix(&String::from_utf8_lossy(&text), radix) else { return n };
                 match (skip, short) {
@@ -411,15 +414,16 @@ impl Kernel {
             }
             n += !skip as u32;
         }
+        n
     }
 
     // os9exec(func, modname, argv, envp, datasize, priority, pathcnt) (Microware release notes for OS-9/68000 1.2): the program's own fork or chain function gets the parameter block and its result is the caller's.
     // observed (eight blocks of five programs on the 220): the arguments as text, FC01, the place of the module name, the name, 000D, then the places of the arguments and two zeros; an environment is left out, no program gave one
     fn cio_exec(&mut self, h: &mut dyn Host, ci: usize, r: &mut Regs) -> Out {
         let (func, name, argv) = (r.d[0], r.d[1], Self::stack_arg(h, r, 0));
-        let ptrs: Vec<u32> = (1..64).map(|i| if argv == 0 { 0 } else { h.read_u32(argv + i * 4) }).take_while(|&p| argv != 0 && p != 0).collect();
+        let ptrs: Vec<u32> = (1..64).map(|i| if argv == 0 { 0 } else { h.read_u32(argv.wrapping_add(i * 4)) }).take_while(|&p| argv != 0 && p != 0).collect();
         let ptrs = if argv != 0 && h.read_u32(argv) == 0 { Vec::new() } else { ptrs };
-        let args: Vec<Vec<u8>> = ptrs.iter().map(|&p| (p..p + 256).map(|a| h.read_u8(a)).take_while(|&c| c != 0).collect()).collect();
+        let args: Vec<Vec<u8>> = ptrs.iter().map(|&p| (0..256).map(|i| h.read_u8(p.wrapping_add(i))).take_while(|&c| c != 0).collect()).collect();
         let mut b: Vec<u8> = Vec::new();
         let mut places = vec![0u32];
         for a in &args {
@@ -449,9 +453,9 @@ impl Kernel {
         }
         b.iter().enumerate().for_each(|(i, v)| h.write_u8(at + i as u32, *v));
         let [data, prio, paths] = [2, 3, 4].map(|n| Self::stack_arg(h, r, n));
-        r.a[7] -= 32;
+        r.a[7] = r.a[7].wrapping_sub(32);
         for (i, v) in [func, at + size, at, 0, 0, data, prio, paths].into_iter().enumerate() {
-            h.write_u32(r.a[7] + i as u32 * 4, v);
+            h.write_u32(r.a[7].wrapping_add(i as u32 * 4), v);
         }
         (r.d[0], r.d[1]) = (name, size);
         Out::Done
@@ -542,7 +546,7 @@ impl Kernel {
                 let path = x.d[0] & 0xFFFF;
                 r.d[0] = self.cio_alloc(h, ci, 16);
                 if r.d[0] != 0 {
-                    h.write_u32(r.d[0] + PATH, path);
+                    h.write_u32(r.d[0].wrapping_add(PATH), path);
                 }
                 if mode.starts_with('a') {
                     let mut g = *r;
@@ -597,7 +601,7 @@ impl Kernel {
                 };
             }
             0x11 => {
-                let n = (0..0x1_0000).find(|&i| h.read_u8(r.d[0] + i) == 0).unwrap_or(0);
+                let n = (0..0x1_0000).find(|&i| h.read_u8(r.d[0].wrapping_add(i)) == 0).unwrap_or(0);
                 (x.a[0], x.d[1]) = (r.d[0], n);
                 r.d[0] = if n == 0 || matches!(self.io_call(h, ci, 0x8A, &mut x), Out::Done) { 0 } else { EOF };
             }
@@ -631,12 +635,12 @@ impl Kernel {
     // sprintf(buf, fmt, ...): arguments follow on the stack; an int takes a long slot (a word variable pushed as a long prints by its value).
     pub(crate) fn cio_sprintf(&mut self, h: &mut dyn Host, r: &Regs) -> u32 {
         let (buf, fmt) = (r.d[0], r.d[1]);
-        let mut sp = r.a[7] + 4;
+        let mut sp = r.a[7].wrapping_add(4);
         let mut out = Vec::new();
         let mut i = fmt;
-        loop {
+        while out.len() < TEXT_MOST {
             let c = h.read_u8(i);
-            i += 1;
+            i = i.wrapping_add(1);
             if c == 0 {
                 break;
             }
@@ -649,7 +653,7 @@ impl Kernel {
             let mut width = 0usize;
             let mut long = false;
             let mut c = h.read_u8(i);
-            i += 1;
+            i = i.wrapping_add(1);
             while c == b'-' || c == b'0' {
                 if c == b'-' {
                     left = true;
@@ -657,23 +661,23 @@ impl Kernel {
                     zero = true;
                 }
                 c = h.read_u8(i);
-                i += 1;
+                i = i.wrapping_add(1);
             }
             while c.is_ascii_digit() {
-                width = width * 10 + (c - b'0') as usize;
+                width = (width * 10 + (c - b'0') as usize).min(4096);
                 c = h.read_u8(i);
-                i += 1;
+                i = i.wrapping_add(1);
             }
             if c == b'l' {
                 long = true;
                 c = h.read_u8(i);
-                i += 1;
+                i = i.wrapping_add(1);
             }
             let text: Vec<u8> = match c {
                 b'%' => vec![b'%'],
                 b'd' | b'i' | b'u' | b'x' | b'X' | b'o' => {
                     let v = h.read_u32(sp);
-                    sp += 4;
+                    sp = sp.wrapping_add(4);
                     let _ = long;
                     match c {
                         b'd' | b'i' => (v as i32).to_string().into_bytes(),
@@ -685,12 +689,12 @@ impl Kernel {
                 }
                 b'c' => {
                     let v = h.read_u16(sp);
-                    sp += 2;
+                    sp = sp.wrapping_add(2);
                     vec![v as u8]
                 }
                 b's' => {
                     let p = h.read_u32(sp);
-                    sp += 4;
+                    sp = sp.wrapping_add(4);
                     let mut s = Vec::new();
                     let mut a = p;
                     while s.len() < 4096 {
@@ -699,7 +703,7 @@ impl Kernel {
                             break;
                         }
                         s.push(b);
-                        a += 1;
+                        a = a.wrapping_add(1);
                     }
                     s
                 }
@@ -715,9 +719,9 @@ impl Kernel {
             }
         }
         for (k, b) in out.iter().enumerate() {
-            h.write_u8(buf + k as u32, *b);
+            h.write_u8(buf.wrapping_add(k as u32), *b);
         }
-        h.write_u8(buf + out.len() as u32, 0);
+        h.write_u8(buf.wrapping_add(out.len() as u32), 0);
         out.len() as u32
     }
 }
