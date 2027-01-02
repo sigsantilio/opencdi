@@ -1078,8 +1078,10 @@ impl Dvc {
         self.set_fmv_word(0xA4, queue_len);                            // Pictures in queue
         if self.video_decoder.is_some() {
             let pic_period_22k5 = ((self.get_fmv_word(FMV_PICTURE_PERIOD) >> 2) as u64).max(750);
-            let base_22k5 = self.demux.first_video_pts.or(self.demux.last_video_dts).unwrap_or(0) >> 2;
-            let cur_pic_22k5 = base_22k5.wrapping_add((self.frames_presented_count as u64) * pic_period_22k5);
+            // The time of the next picture as the presentation counts it; a rounded period would fall behind over a long film.
+            let base = self.video_pts_valid.then_some(self.video_pts_base).or(self.demux.first_video_pts).or(self.demux.last_video_dts).unwrap_or(0);
+            let fps = if self.fps > 0.0 { self.fps } else { 25.0 };
+            let cur_pic_22k5 = (base + (self.frames_presented_count as f64 * 90_000.0 / fps).round() as u64) >> 2;
             let head_22k5 = cur_pic_22k5.wrapping_add((queue_len as u64) * pic_period_22k5);
             self.set_fmv_word(0xA0, ((head_22k5 >> 5) & 0x7FFF) as u16);
             self.or_fmv_word(0x8C, 0x4000);
@@ -2890,6 +2892,24 @@ mod trick_and_sync_tests {
         d.on_vsync();
         assert_eq!(d.frames_decoded_count, 1);
         assert_eq!(d.frames_presented_count, 1);
+    }
+
+    #[test]
+    fn the_reported_picture_time_follows_the_presentation() {
+        // (first time stamp in the data, time stamp of the first picture shown, rate, pictures shown)
+        for (first, shown, fps, count) in [(90_000, 140_400, 25.0, 30usize), (90_000, 90_000, 30_000.0 / 1001.0, 107_892), (90_000, 90_000, 24_000.0 / 1001.0, 86_313)] {
+            let mut d = Dvc::new();
+            d.video_decoder = Some(Video::new(Vec::new()));
+            d.demux.first_video_pts = Some(first);
+            (d.video_pts_valid, d.video_pts_base, d.fps, d.frames_presented_count) = (true, shown, fps, count);
+            d.set_fmv_word(FMV_PICTURE_PERIOD, (90_000.0 / fps).round() as u16);
+            d.refresh_fmv_dynamic();
+            let queued = d.get_fmv_word(0xA4) as i64 * (d.get_fmv_word(FMV_PICTURE_PERIOD) as i64 >> 2);
+            let want = (shown as f64 + count as f64 * 90_000.0 / fps) as i64 / 4;
+            let got = ((d.get_fmv_word(0xA0) as i64) << 5) - queued;
+            let off = (got - want).rem_euclid(1 << 20);
+            assert!(off.min((1 << 20) - off) <= 32, "{fps} fps, {count} pictures: {off} ticks off");
+        }
     }
 
     #[test]
