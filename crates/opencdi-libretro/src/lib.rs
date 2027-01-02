@@ -201,7 +201,7 @@ static OPTIONS: Table<[retro_core_option_definition; 15]> = Table([
     retro_core_option_definition {
         key: OPT_CLOCK.as_ptr(),
         desc: c"Player clock (restart)".as_ptr(),
-        info: c"host sets the player's real-time clock from the computer's local time at start; fixed keeps the built-in power-on time so every run is identical (for tests and replays). Takes effect when content is loaded.".as_ptr(),
+        info: c"host sets the player's real-time clock from the computer's local time at start; fixed keeps the built-in power-on time so runs with the same save file are identical (for tests and replays). Takes effect when content is loaded.".as_ptr(),
         values: option_values(&[(c"host", c"host (local time)"), (c"fixed", c"fixed")]),
         default_value: c"host".as_ptr(),
     },
@@ -924,7 +924,9 @@ pub extern "C" fn retro_run() {
         // Seed host local time once on frame 0 (after frontend SAVE_RAM overlay, before frame 0 executes).
         // Savestate capture/restore runs at frame >= 1 so determinism and --roundtrip stay intact.
         if !*rtc_seeded {
-            if option_value(OPT_CLOCK).as_deref() != Some("fixed") {
+            if option_value(OPT_CLOCK).as_deref() == Some("fixed") {
+                m.bus.set_power_on_clock();
+            } else {
                 m.bus.seed_rtc_from_host();
             }
             *rtc_seeded = true;
@@ -1334,6 +1336,46 @@ mod tests {
         assert!(VARIABLES.0.last().unwrap().key.is_null(), "VARIABLES must end with null terminator");
         assert!(input::DESCRIPTORS.0.last().unwrap().description.is_null(), "DESCRIPTORS must end with null terminator");
         assert!(input::CONTROLLER_INFO.0.last().unwrap().types.is_null(), "CONTROLLER_INFO must end with null terminator");
+    }
+
+    #[test]
+    fn a_fixed_clock_ignores_the_clock_in_the_save_ram() {
+        static DIR: Mutex<Option<CString>> = Mutex::new(None);
+        unsafe extern "C" fn env(cmd: c_uint, data: *mut c_void) -> bool {
+            match cmd {
+                RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+                    // SAFETY: the core passes a `const char *` out pointer; the string lives in DIR.
+                    unsafe { *(data as *mut *const c_char) = lock(&DIR).as_ref().unwrap().as_ptr() };
+                    true
+                }
+                RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => true,
+                RETRO_ENVIRONMENT_GET_VARIABLE => {
+                    // SAFETY: the core passes a `retro_variable` with a valid key.
+                    let v = unsafe { &mut *(data as *mut retro_variable) };
+                    let clock = unsafe { CStr::from_ptr(v.key) } == OPT_CLOCK;
+                    if clock {
+                        v.value = c"fixed".as_ptr();
+                    }
+                    clock
+                }
+                _ => false,
+            }
+        }
+        let _s = lock(&SERIAL);
+        let d = temp_dir("fixed_clock");
+        std::fs::write(d.join("cdi220b.rom"), synthetic_rom()).unwrap();
+        *lock(&DIR) = Some(CString::new(d.to_str().unwrap()).unwrap());
+        retro_set_environment(Some(env));
+        // SAFETY: a null game loads the BIOS without a disc.
+        assert!(unsafe { retro_load_game(std::ptr::null()) });
+        // The frontend puts the save RAM of the last session in place after the load.
+        lock(&CORE).machine.as_mut().unwrap().bus.nvram.ram[8184..].copy_from_slice(&[0, 0x30, 0x45, 0x21, 3, 0x17, 0x08, 0x26]);
+        retro_run();
+        let clock = lock(&CORE).machine.as_ref().unwrap().bus.nvram.ram[8184..].to_vec();
+        retro_unload_game();
+        retro_set_environment(None);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(clock, [0, 0, 0, 0x12, 1, 1, 1, 0x95]);
     }
 
     #[test]

@@ -177,6 +177,14 @@ impl CdiBus {
         }
     }
 
+    /// Puts the clock of either board at its built-in power-on time; the 220's lies in the save RAM and would otherwise come from the last session.
+    pub fn set_power_on_clock(&mut self) {
+        self.nvram.set_clock(crate::nvram::POWER_ON_TIME);
+        if let Some(m4) = self.mono4.as_deref_mut() {
+            m4.nvram.clock = Default::default();
+        }
+    }
+
     /// Initializes the active NVRAM/RTC (MK48T08 or Mono-IV DS1216) from host local wall clock.
     pub fn seed_rtc_from_host(&mut self) {
         self.nvram.seed_clock_from_host();

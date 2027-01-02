@@ -21,6 +21,9 @@ pub const fn to_bcd(val: u8) -> u8 {
     ((val / 10) << 4) | (val % 10)
 }
 
+/// The time a player has at its first power-on, as in `init_default`.
+pub const POWER_ON_TIME: RtcDateTime = RtcDateTime { year: 1995, month: 1, day: 1, weekday: 1, hour: 12, minute: 0, second: 0 };
+
 /// Converts Unix epoch seconds (UTC) into `RtcDateTime` using Howard Hinnant's civil-from-days algorithm.
 pub fn civil_from_unix_secs(secs: u64) -> RtcDateTime {
     let days = (secs / 86_400) as i64;
