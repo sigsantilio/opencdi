@@ -150,6 +150,7 @@ const DISC_READ_LINES: u32 = 250;
 const CHAIN_BYTES_PER_LINE: u64 = 136;
 // Lines from the child's wait to the parent's return (Zelda's Adventure, both boards), and from the parent's return to the end of the child's display open (Hotel Mario, Laser Lords).
 const FORK_BLOCK_LINES: u64 = 7;
+const FORK_RETURN_LINES: u64 = 8;
 const FORK_OPEN_LINES: u64 = 40;
 // The child's F$Load waits for the drive 223 lines after its call on the 220, 236 on the 490; the load then takes 17 and 27 lines longer, 5 of them the parent's F$Wait, the rest inferred to be its F$Fork
 const FORK_LOAD_LINES: [u64; 2] = [223, 236];
@@ -298,6 +299,8 @@ pub struct Kernel {
     pub svc: Option<crate::sysstate::SvcTables>,
     pub alarms: Vec<Alarm>,
     pub slice_end: u64,
+    // the process that runs and the cycle from which it has run without a wait; no process after a wait
+    pub ran: (usize, u64),
     pub busy: Option<usize>,
     pub ext: Option<crate::ext::Ext>,
     // Process descriptors handed out: process, address, size.
@@ -390,6 +393,7 @@ impl Kernel {
             svc: None,
             alarms: Vec::new(),
             slice_end: 0,
+            ran: (usize::MAX, 0),
             busy: None,
             ext: None,
             descs: Vec::new(),
@@ -479,6 +483,7 @@ impl Kernel {
             Out::Err(e) => set_err(&mut r, e),
             Out::Switched => return,
             Out::Block(st) => {
+                self.ran.0 = usize::MAX;
                 r.pc = r.pc.wrapping_sub(4);
                 let p = self.procs[ci].as_mut().unwrap();
                 p.regs = r;
@@ -942,6 +947,7 @@ impl Kernel {
             0x19 => 7,
             0x01 => 0,
             // the child's slice, wait or exit ends it before (fork_returns)
+            0x03 if r.ccr & 1 == 0 && self.forking.is_none() => 0,
             0x03 if r.ccr & 1 == 0 => 2000,
             0x03 => 584,
             _ => 0,
@@ -990,6 +996,7 @@ impl Kernel {
         if let Some(i) = next {
             self.stolen = None;
             self.cur = Some(i);
+            self.runs(h, i);
             // A call's return does not start a new time slice
             if self.busy != Some(i) {
                 self.slice_end = self.tick(h) + SLICE_TICKS;
@@ -1006,6 +1013,19 @@ impl Kernel {
         h.set_pc(self.idle_pc);
     }
 
+    // Notes when a process goes on after a wait or after another process.
+    fn runs(&mut self, h: &dyn Host, i: usize) {
+        if self.ran.0 != i && i != crate::sysstate::SYS_PID {
+            self.ran = (i, h.cycles());
+        }
+    }
+
+    // The new program runs first when a second clock tick since the parent's last wait comes before it starts, `start` lines after the call; else the parent goes on
+    // A tick inside the kernel's own F$Mem call, 11 lines of a fork, is lost and the parent goes on as well; the call times here are not exact enough for that
+    pub(crate) fn child_first(&self, h: &dyn Host, start: u64) -> bool {
+        self.tick_at(h, h.cycles() + start * h.cycles_per_line() as u64) >= self.tick_at(h, self.ran.1) + SLICE_TICKS
+    }
+
     // Moves the CPU to `j`, keeping the running context of the current process.
     fn switch_to(&mut self, h: &mut dyn Host, j: usize) {
         if let Some(c) = self.cur {
@@ -1013,6 +1033,7 @@ impl Kernel {
             self.procs[c].as_mut().unwrap().regs = live;
         }
         self.cur = Some(j);
+        self.runs(h, j);
         self.slice_end = self.tick(h) + SLICE_TICKS;
         let regs = self.procs[j].as_ref().unwrap().regs;
         load_regs(h, &regs);
@@ -3045,7 +3066,9 @@ impl Kernel {
             self.procs.resize_with(pid + 1, || None);
         }
         self.procs[pid] = Some(p);
-        self.forking = Some((ci, pid));
+        let first = !self.cost || prio != self.procs[ci].as_ref().unwrap().prio || self.child_first(h, start);
+        self.forking = Some((ci, pid)).filter(|_| first);
+        self.extra_lines = if first { 0 } else { start.saturating_sub(FORK_RETURN_LINES) as u32 };
         r.d[0] = (r.d[0] & 0xFFFF_0000) | pid as u32;
         self.name_end(r, name.len());
         self.sync_dir(h);

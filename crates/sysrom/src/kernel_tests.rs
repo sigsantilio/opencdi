@@ -3149,3 +3149,22 @@ fn an_alarm_set_just_before_a_tick_counts_from_that_tick() {
     }
     assert_eq!((k.tick(&h), due(&mut h, &mut k)), (next + 1, next + 4), "ten lines before the next one");
 }
+
+#[test]
+fn a_fork_runs_the_new_program_first_when_the_parents_two_ticks_are_over() {
+    let (mut h, mut k) = started();
+    k.cost = true;
+    k.boot_tick = 0;
+    let c = k.cur.unwrap();
+    let (tick, line) = (Kernel::tick_cycles(&h), h.cycles_per_line() as u64);
+    k.ran.0 = usize::MAX;
+    h.bus.cycles = 20 * tick + 10 * line;
+    k.procs[c].as_mut().unwrap().state = State::Ready;
+    k.schedule(&mut h);
+    assert_eq!([k.child_first(&h, 170), k.child_first(&h, 320)], [false, true], "one tick inside the call, two inside it");
+    h.bus.cycles += 100 * line;
+    k.schedule(&mut h);
+    assert!(!k.child_first(&h, 170), "still before the first tick");
+    h.bus.cycles += 60 * line;
+    assert!(k.child_first(&h, 170), "a call in between starts nothing new");
+}
