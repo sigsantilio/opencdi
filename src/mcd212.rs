@@ -1369,8 +1369,6 @@ impl Mcd212 {
         }
     }
 
-    /// Returns `(is_interlaced, rendered_odd_field, y_offset)` describing the frame just
-    /// completed in `self.framebuffer`, for presentation-only de-interlacing.
     // Top row of the picture in the frame and its height in rows; a pointer counts 560 rows over the whole height.
     fn pointer_span(&self) -> (i32, i32) {
         let full = SCREEN_HEIGHT as i32;
@@ -1390,6 +1388,8 @@ impl Mcd212 {
         top + y * height / SCREEN_HEIGHT as i32
     }
 
+    /// Returns `(is_interlaced, rendered_odd_field, y_offset)` describing the frame just
+    /// completed in `self.framebuffer`, for presentation-only de-interlacing.
     pub fn display_interlace_info(&self) -> (bool, bool, usize) {
         let interlaced = (self.dcr[0] & DCR_SM_BIT) != 0;
         // CSR1R_PA toggles at the end of the final scanline, so the just-rendered field
