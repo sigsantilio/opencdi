@@ -446,10 +446,17 @@ fn build_cue_tracks(parsed_tracks: &[CueTrackDef], file_sizes: &[u64]) -> (Vec<C
     let mut current_file_idx: Option<usize> = None;
     let mut file_base_disc_lba = 0u32;
     let mut file_synth_gap = 0u32;
+    let mut lead_end = 0u32;
 
     for (i, pt) in parsed_tracks.iter().enumerate() {
         let fsize = file_sizes.get(pt.file_index).copied().unwrap_or(0);
-        let file_sectors = (fsize / pt.sector_size as u64) as u32;
+        let size = pt.sector_size as u64;
+        // The tracks before this one in the same file may have another sector size.
+        let (lead_sectors, lead_bytes) = match tracks.last() {
+            Some(t) if t.file_index == pt.file_index => (lead_end, t.file_offset + t.stored_sectors as u64 * t.sector_size as u64),
+            _ => (0, 0),
+        };
+        let file_sectors = lead_sectors + (fsize.saturating_sub(lead_bytes) / size) as u32;
         let start_in_file = pt.idx00.unwrap_or(pt.idx01).min(file_sectors);
 
         if current_file_idx != Some(pt.file_index) {
@@ -464,6 +471,7 @@ fn build_cue_tracks(parsed_tracks: &[CueTrackDef], file_sizes: &[u64]) -> (Vec<C
         } else {
             file_sectors
         };
+        lead_end = end_in_file.max(start_in_file);
 
         let stored_sectors = end_in_file.saturating_sub(start_in_file);
         let pregap_start_lba = current_disc_lba;
@@ -485,7 +493,7 @@ fn build_cue_tracks(parsed_tracks: &[CueTrackDef], file_sizes: &[u64]) -> (Vec<C
             total_sectors,
             sector_size: pt.sector_size,
             file_index: pt.file_index,
-            file_offset: (start_in_file as u64) * (pt.sector_size as u64),
+            file_offset: lead_bytes + start_in_file.saturating_sub(lead_sectors) as u64 * size,
             chd_unit_start: 0,
             chd_audio_swap: pt.big_endian && pt.control & 0x40 == 0,
         });
@@ -1397,6 +1405,16 @@ mod tests {
         }
         assert!(open("b.wav", "WAVE").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracks_of_one_file_may_differ_in_sector_size() {
+        let cue = "FILE \"m.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n  TRACK 02 MODE2/2336\n    INDEX 01 00:00:10\n  TRACK 03 AUDIO\n    INDEX 00 00:00:30\n    INDEX 01 00:00:32\n";
+        let (_, defs) = parse_cue_sheet(cue);
+        let (t, total) = build_cue_tracks(&defs, &[10 * 2048 + 20 * 2336 + 40 * 2352]);
+        assert_eq!(t.iter().map(|t| t.file_offset).collect::<Vec<_>>(), [0, 10 * 2048, 10 * 2048 + 20 * 2336]);
+        assert_eq!(t.iter().map(|t| (t.stored_sectors, t.start_lba)).collect::<Vec<_>>(), [(10, 0), (20, 10), (40, 32)]);
+        assert_eq!(total, 70);
     }
 
     #[test]
