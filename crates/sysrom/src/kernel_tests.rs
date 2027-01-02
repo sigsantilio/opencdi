@@ -1276,6 +1276,28 @@ fn a_signal_from_a_cartridge_interrupt_reaches_the_title_eleven_lines_after_the_
 }
 
 #[test]
+fn a_handler_about_to_start_waits_for_the_next_cartridge_interrupt_and_no_longer() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let (ci, line) = (k.cur.unwrap(), h.cycles_per_line() as u64);
+    k.cost = true;
+    let p = k.procs[ci].as_mut().unwrap();
+    (p.icpt, p.sig_room) = (Some((0x1234, 0x5678)), 1);
+    p.pending.push_back(0x100);
+    p.regs = save_regs(&mut h);
+    k.cur = None;
+    let now = h.cycles();
+    for (left, kept) in [(9, 9 * line), (1, 26 * line / 10)] {
+        k.procs[ci].as_mut().unwrap().state = State::Delay(now + left * line);
+        let mut r = Regs::default();
+        (r.d[0], r.d[1]) = (k.procs[ci].as_ref().unwrap().pid as u32, 0x8040);
+        k.call(&mut h, crate::sysstate::SYS_PID, 8, &mut r);
+        k.guest_irq_in_call(&mut h, None);
+        assert!(k.procs[ci].as_ref().unwrap().state == State::Delay(now + kept));
+    }
+}
+
+#[test]
 fn a_refused_memory_request_takes_longer() {
     let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
     h.run_lines(&mut k, 50);
@@ -2788,7 +2810,7 @@ fn a_cartridge_interrupt_lengthens_a_short_call_unless_a_signal_waits() {
         if signal {
             p.pending.push_back(0x100);
         }
-        k.guest_irq_in_call(&h, None);
+        k.guest_irq_in_call(&mut h, None);
         let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!() };
         t - due
     };
@@ -2821,7 +2843,7 @@ fn the_second_of_two_cartridge_interrupts_takes_less_from_a_computing_program() 
     for (stolen, tenths) in [(Some(ci), 24), (None, 34)] {
         k.procs[ci].as_mut().unwrap().state = State::Ready;
         (k.cost, k.busy, k.stolen) = (true, Some(ci), stolen);
-        k.guest_irq_in_call(&h, None);
+        k.guest_irq_in_call(&mut h, None);
         let State::Delay(t) = k.procs[ci].as_ref().unwrap().state else { panic!() };
         assert_eq!(t - h.cycles(), line * tenths / 10);
     }

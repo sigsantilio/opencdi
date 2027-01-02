@@ -1420,9 +1420,23 @@ impl Kernel {
         self.steal_cycles(h, cycles);
     }
 
+    // The computing title whose handler waits to start after an interrupt, and when it does.
+    fn handler_waits(&self, h: &mut dyn Host) -> Option<(usize, u64)> {
+        self.procs.iter().enumerate().find_map(|(i, p)| match p.as_ref() {
+            Some(p) if self.cost && !p.sysnum && !p.regs.sup && p.icpt.is_some() && p.mask == 0 && p.nest.is_empty() && !p.pending.is_empty() && h.read_u16(p.regs.pc.wrapping_sub(4)) & 0xFFF0 != 0x4E40 => match p.state {
+                State::Delay(t) => Some((i, t)),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
     // The same for a short call the interrupt landed in: it returns that much later, the routine ran while its time went on.
-    pub(crate) fn guest_irq_in_call(&mut self, h: &dyn Host, prev: Option<usize>) {
+    pub(crate) fn guest_irq_in_call(&mut self, h: &mut dyn Host, prev: Option<usize>) {
         let (now, line) = (h.cycles(), h.cycles_per_line() as u64);
+        if let Some((i, t)) = self.handler_waits(h) {
+            self.procs[i].as_mut().unwrap().state = State::Delay(t.max(now + GUEST_IRQ_TENTHS * line / 10));
+        }
         // a call whose time ran out while the routine ran
         let ended = |p: &Proc| prev.is_none() && !p.sysnum && p.state == State::Ready && (p.mask != 0 || p.pending.is_empty());
         if let Some(i) = self.procs.iter().position(|p| p.as_ref().is_some_and(ended)).filter(|&i| self.cost && self.busy.is_none_or(|b| b == i)) {
@@ -2132,7 +2146,12 @@ impl Kernel {
                     let lines = if self.after_video(h) { GUEST_CALL_LINES_VIDEO } else if h.mono4() { GUEST_CALL_LINES_490 } else { GUEST_CALL_LINES_220 };
                     let room = if r.d[1] as u16 > 1 { self.deeper_queue(r.d[0] as u16, 0) } else { 0 };
                     self.extra_lines += room as u32;
+                    // a handler about to start after the routine before is not a call: it starts when this routine is over
+                    let waits = self.handler_waits(h);
                     self.extend_delays(h, lines + room);
+                    if let Some((i, t)) = waits {
+                        self.procs[i].as_mut().unwrap().state = State::Delay(t);
+                    }
                 }
                 let (pid, sig) = (r.d[0] as u16, r.d[1] as u16);
                 if pid as usize == ci && sig > 1 {
