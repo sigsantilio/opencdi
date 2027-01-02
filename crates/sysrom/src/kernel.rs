@@ -1633,13 +1633,16 @@ impl Kernel {
 
     pub(crate) fn video_isr_start(&mut self, h: &mut dyn Host) {
         let due = |k: &Self, pid: u16| match k.procs[pid as usize].as_ref().map(|p| &p.state) {
-            Some(&State::Delay(t)) => t,
-            _ => 0,
+            Some(&State::Delay(t)) => Some(t),
+            _ => None,
         };
-        let young: Vec<(usize, u64)> = (0..self.plays.len()).filter(|&i| self.plays[i].unsent(h)).map(|i| (i, due(self, self.plays[i].pid))).collect();
+        let young: Vec<(usize, Option<u64>)> = (0..self.plays.len()).filter(|&i| self.plays[i].unsent(h)).map(|i| (i, due(self, self.plays[i].pid))).collect();
         self.video_isr_time(h);
         for (i, before) in young {
-            self.plays[i].next_due += due(self, self.plays[i].pid).saturating_sub(before);
+            // only the growth of a call that was in progress already; a call that begins here holds an absolute time
+            if let (Some(before), Some(after)) = (before, due(self, self.plays[i].pid)) {
+                self.plays[i].next_due += after.saturating_sub(before);
+            }
         }
     }
 

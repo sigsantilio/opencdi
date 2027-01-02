@@ -2219,6 +2219,14 @@ fn a_display_interrupt_early_in_a_play_command_puts_the_play_off() {
     };
     assert_eq!(put_off(&mut k, &mut h, 4), 5 * line);
     assert_eq!(put_off(&mut k, &mut h, 17), 0);
+    // a program that computes is not in the call any more: the time the interrupt takes from it says nothing about the play
+    let due = h.cycles() + 2 * h.cycles_per_sector() as u64;
+    k.plays[0].next_due = due;
+    k.procs[pid].as_mut().unwrap().state = State::Ready;
+    k.cur = Some(pid);
+    k.video_isr_start(&mut h);
+    assert!(matches!(k.procs[pid].as_ref().unwrap().state, State::Delay(_)));
+    assert_eq!(k.plays[0].next_due, due);
 }
 
 #[test]
