@@ -461,7 +461,7 @@ impl Mcd212 {
             return 2;
         }
 
-        let ica_height = self.video_mode.vblank_lines();
+        let ica_height = self.first_active_line();
 
         // No contending during the free-run area of ICA lines
         if y < ica_height && x_outside_active_display {
@@ -679,9 +679,16 @@ impl Mcd212 {
         self.weight_latch = latched_wf;
     }
 
+    // First line of the picture: ST cuts 20 lines at the top and bottom of a 50 Hz picture.
+    #[inline(always)]
+    fn first_active_line(&self) -> usize {
+        let cut = self.video_mode == VideoMode::Pal && (self.dcr[0] & DCR_FD_BIT) == 0 && (self.csrw[0] & CSR1W_ST_BIT) != 0;
+        self.video_mode.vblank_lines() + if cut { 20 } else { 0 }
+    }
+
     #[inline]
     pub fn effective_active_scanlines(&self) -> usize {
-        if self.video_mode == VideoMode::Ntsc || (self.dcr[0] & DCR_FD_BIT) != 0 {
+        if self.video_mode == VideoMode::Ntsc || (self.dcr[0] & DCR_FD_BIT) != 0 || (self.csrw[0] & CSR1W_ST_BIT) != 0 {
             240
         } else {
             280
@@ -697,6 +704,12 @@ impl Mcd212 {
         }
     }
 
+    // Pixels decoded from memory per line: a 28 MHz display with ST set shows 720 of a 768 pixel line.
+    #[inline(always)]
+    fn get_fetch_width(&self) -> usize {
+        if (self.dcr[0] & DCR_CF_BIT) == 0 && (self.csrw[0] & CSR1W_ST_BIT) != 0 { 768 } else { self.get_screen_width() }
+    }
+
     #[inline(always)]
     pub fn get_border_width(&self) -> usize {
         if (self.dcr[0] & DCR_CF_BIT) == 0 || (self.csrw[0] & CSR1W_ST_BIT) != 0 {
@@ -709,7 +722,7 @@ impl Mcd212 {
     pub fn tick_scanline(&mut self, line: usize) -> bool {
         self.scanline = line;
         let mut frame_completed = false;
-        let vblank_lines = self.video_mode.vblank_lines();
+        let vblank_lines = self.first_active_line();
         let active_lines = self.effective_active_scanlines();
 
         if line == 0 {
@@ -753,7 +766,7 @@ impl Mcd212 {
 
     pub fn render_line(&mut self, line: usize) {
         let total_lines = self.video_mode.total_scanlines();
-        let vblank_lines = self.video_mode.vblank_lines();
+        let vblank_lines = self.first_active_line();
         let active_lines = self.effective_active_scanlines();
 
         if line >= vblank_lines && line < total_lines {
@@ -985,7 +998,7 @@ impl Mcd212 {
     pub fn process_vsr<const PATH: usize>(&mut self, pixels: &mut [u32; 768], transparent: &mut [bool; 768]) {
         let icm = self.get_icm::<PATH>();
         let tp_ctrl = self.get_transparency_control::<PATH>();
-        let width = self.get_screen_width();
+        let width = self.get_fetch_width();
 
         let mut vsr = self.get_vsr::<PATH>();
         let _other_path = if PATH == 0 { 1 } else { 0 };
@@ -1283,8 +1296,10 @@ impl Mcd212 {
         }
 
         let cursor_x = (self.cursor_position & 0x3FF) as usize;
-        let cursor_y = (((self.cursor_position >> 12) & 0x3FF) as i32) + (self.video_mode.vblank_lines() as i32);
+        let cursor_y = (((self.cursor_position >> 12) & 0x3FF) as i32) + (self.first_active_line() as i32);
         let y = (scanline as i32) - cursor_y;
+        let left = self.get_border_width();
+        let right = left + self.get_screen_width();
 
         if y >= 0 && y < 16 {
             let color = fixed_color_out(S_4BPP_DISPLAY_COLOR[color_index]);
@@ -1293,8 +1308,8 @@ impl Mcd212 {
             for x in 0..16 {
                 if (pattern & (1 << (15 - x))) != 0 {
                     for j in 0..resolution {
-                        let idx = cursor_x + x * resolution + j;
-                        if idx < 768 {
+                        let idx = left + cursor_x + x * resolution + j;
+                        if idx < right {
                             out[idx] = color;
                         }
                     }
@@ -1739,6 +1754,48 @@ mod matte_and_dc_tests {
         assert_eq!(row[10], 0xFF12_3456);
         assert_eq!(row[384], 0xFF12_3456);
         assert_eq!(row[750], 0xFF12_3456);
+    }
+
+    #[test]
+    fn line_width_in_memory_follows_crystal_and_standard_bits() {
+        for (cf, st, bytes, shown) in [(0, 0, 360, 720), (0, 1, 384, 720), (1, 0, 384, 768), (1, 1, 360, 720)] {
+            let mut m = Mcd212::new();
+            m.dcr[0] = DCR_DE_BIT | (cf * DCR_CF_BIT);
+            m.csrw[0] = st * CSR1W_ST_BIT;
+            m.image_coding_method = ICM_DYUV as u32;
+            m.set_vsr::<0>(0x1000);
+            m.process_vsr::<0>(&mut [0; 768], &mut [false; 768]);
+            assert_eq!((m.get_vsr::<0>(), m.get_screen_width()), (0x1000 + bytes, shown), "CF={cf} ST={st}");
+        }
+    }
+
+    #[test]
+    fn cursor_counts_from_the_left_edge_of_a_narrow_picture() {
+        for (st, left) in [(0, 0), (CSR1W_ST_BIT, 24)] {
+            let mut m = Mcd212::new();
+            m.dcr[0] = DCR_DE_BIT | DCR_CF_BIT;
+            m.csrw[0] = st;
+            m.video_mode = VideoMode::Ntsc;
+            m.cursor_control = CURCNT_EN | 0xF;
+            m.cursor_pattern = [0xFFFF; 16];
+            m.cursor_position = 100;
+            let mut out = [0; 768];
+            m.draw_cursor(m.video_mode.vblank_lines(), &mut out);
+            assert_eq!(out.iter().position(|&p| p != 0), Some(left + 100));
+        }
+    }
+
+    #[test]
+    fn standard_bit_cuts_a_50_hz_picture_to_its_middle_240_lines() {
+        use VideoMode::{Ntsc, Pal};
+        for (mode, st, first, lines) in [(Pal, 0, 32, 280), (Pal, CSR1W_ST_BIT, 52, 240), (Ntsc, 0, 22, 240), (Ntsc, CSR1W_ST_BIT, 22, 240)] {
+            let mut m = Mcd212::new();
+            m.video_mode = mode;
+            m.dcr[0] = DCR_DE_BIT | DCR_CF_BIT;
+            m.csrw[0] = st;
+            let active: Vec<usize> = (0..mode.total_scanlines()).filter(|&l| { m.tick_scanline(l); m.csrr[0] & CSR1R_DA != 0 }).collect();
+            assert_eq!((active[0], active.len()), (first, lines));
+        }
     }
 
     #[test]
