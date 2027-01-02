@@ -14,7 +14,7 @@ pub trait Store {
     }
     fn put(&mut self, a: u32, v: u8);
     fn long(&mut self, a: u32) -> u32 {
-        (0..4).fold(0, |x, i| (x << 8) | self.get(a + i) as u32)
+        (0..4).fold(0, |x, i| (x << 8) | self.get(a.wrapping_add(i)) as u32)
     }
     fn set_long(&mut self, a: u32, v: u32) {
         for i in 0..4 {
@@ -31,7 +31,7 @@ impl Store for Vec<u8> {
 fn name_at<S: Store + ?Sized>(s: &mut S, a: u32) -> String {
     let mut n = String::new();
     for i in 0..28 {
-        let c = s.get(a + i);
+        let c = s.get(a.wrapping_add(i));
         if c == 0 || c == 0xFF {
             break;
         }
@@ -68,12 +68,46 @@ fn write_header<S: Store + ?Sized>(s: &mut S, a: u32, name: &[u8], attr: u8, nex
 
 pub fn init<S: Store + ?Sized>(s: &mut S) {
     if s.long(0) == SYNC {
-        return;
+        return repair(s);
     }
     s.set_long(0, SYNC);
     s.set_long(4, FIRST);
     let area = s.area();
     write_header(s, FIRST, &[0xFF, 0x7E], 0x80, FIRST, FIRST, area - FIRST, 0);
+}
+
+// Makes the chain of blocks whole again after damage; the files before the damage and those its links still reach stay, a whole chain is left as it is.
+pub fn repair<S: Store + ?Sized>(s: &mut S) {
+    let (area, mut a, mut prev) = (s.area(), FIRST, FIRST);
+    let set = |s: &mut S, at: u32, v: u32| if s.long(at) != v { s.set_long(at, v) };
+    loop {
+        let (next, size) = (s.long(a + 32), s.long(a + 40));
+        if a == s.long(4) || s.get(a) == 0xFF {
+            set(s, 4, a);
+            return set(s, a + 40, area - a);
+        }
+        let fits = |n: u32| (a + HDR..=area - HDR).contains(&n);
+        let end = if fits(next) { next } else { a.saturating_add(size) };
+        if !fits(end) || s.get(a) == 0 {
+            write_header(s, a, &[0xFF, 0x7E], 0x80, FIRST, prev, area - a, 0);
+            return s.set_long(4, a);
+        }
+        set(s, a + 32, end);
+        set(s, a + 40, end - a);
+        if s.long(a + 54) > end - a - HDR {
+            s.set_long(a + 54, end - a - HDR);
+        }
+        (prev, a) = (a, end);
+    }
+}
+
+// True for the address of a file in the chain.
+fn listed<S: Store + ?Sized>(s: &mut S, file: u32) -> bool {
+    let (mut a, free) = (FIRST, free_addr(s));
+    while a < file && a < free {
+        a = s.long(a.wrapping_add(32));
+    }
+    a == file && a < free
 }
 
 pub fn free_addr<S: Store + ?Sized>(s: &mut S) -> u32 {
@@ -96,7 +130,7 @@ pub fn find<S: Store + ?Sized>(s: &mut S, name: &str) -> Option<u32> {
         if name_at(s, a).eq_ignore_ascii_case(name) {
             return Some(a);
         }
-        a = s.long(a + 32);
+        a = s.long(a.wrapping_add(32));
     }
     None
 }
@@ -105,17 +139,19 @@ pub fn find<S: Store + ?Sized>(s: &mut S, name: &str) -> Option<u32> {
 pub fn files_before<S: Store + ?Sized>(s: &mut S, file: u32) -> u32 {
     let (mut a, mut n) = (FIRST, 0);
     while a != file && n < 256 {
-        a = s.long(a + 32);
+        a = s.long(a.wrapping_add(32));
         n += 1;
     }
     n
 }
 
 pub fn size<S: Store + ?Sized>(s: &mut S, a: u32) -> u32 {
-    s.long(a + 54)
+    let most = s.area().saturating_sub(a.saturating_add(HDR));
+    s.long(a + 54).min(most)
 }
 
 pub fn create<S: Store + ?Sized>(s: &mut S, name: &str, attr: u8) -> Result<u32, u16> {
+    repair(s);
     if find(s, name).is_some() {
         return Err(E_CEF);
     }
@@ -133,7 +169,7 @@ pub fn create<S: Store + ?Sized>(s: &mut S, name: &str, attr: u8) -> Result<u32,
 }
 
 pub fn read<S: Store + ?Sized>(s: &mut S, a: u32, pos: u32, n: u32) -> Vec<u8> {
-    let end = (pos + n).min(size(s, a));
+    let end = pos.saturating_add(n).min(size(s, a));
     (pos..end).map(|p| s.get(a + HDR + p)).collect()
 }
 
@@ -149,6 +185,10 @@ pub fn write<S: Store + ?Sized>(s: &mut S, a: u32, pos: u32, data: &[u8]) -> Res
 
 // Sets the file size and returns the file's address; a file that grows moves behind the others first (a header must still fit in the free block, else E$Write).
 pub fn set_size<S: Store + ?Sized>(s: &mut S, a: u32, new: u32) -> Result<u32, u16> {
+    repair(s);
+    if !listed(s, a) {
+        return Err(E_WRITE);
+    }
     let cur = size(s, a);
     let f = free_addr(s);
     let fsize = s.long(f + 40);
@@ -173,6 +213,10 @@ pub fn set_size<S: Store + ?Sized>(s: &mut S, a: u32, new: u32) -> Result<u32, u
 
 // Removes a file: later blocks move down and the free block takes its space.
 pub fn delete<S: Store + ?Sized>(s: &mut S, a: u32) {
+    repair(s);
+    if !listed(s, a) {
+        return;
+    }
     let a = move_last(s, a);
     let f = free_addr(s);
     let (room, prev) = (s.long(a + 40) + s.long(f + 40), if a == FIRST { FIRST } else { s.long(a + 36) });
@@ -187,8 +231,8 @@ pub fn directory<S: Store + ?Sized>(s: &mut S) -> Vec<u8> {
         if a == free {
             break;
         }
-        out.extend((a..a + 32).map(|x| s.get(x)));
-        a = s.long(a + 32);
+        out.extend((0..32).map(|i| s.get(a.wrapping_add(i))));
+        a = s.long(a.wrapping_add(32));
     }
     out
 }
@@ -205,8 +249,9 @@ pub fn stamp<S: Store + ?Sized>(s: &mut S, a: u32, t: [u8; 5], made: bool) {
 
 // Moves a file behind the others, later blocks move down; returns its new address.
 pub fn move_last<S: Store + ?Sized>(s: &mut S, a: u32) -> u32 {
+    repair(s);
     let f = free_addr(s);
-    if s.long(a + 32) == f {
+    if !listed(s, a) || s.long(a + 32) == f {
         return a;
     }
     let bsize = s.long(a + 40);
@@ -252,6 +297,36 @@ mod tests {
         assert_eq!(free_addr(&mut v), 8);
         assert_eq!(free_space(&mut v), AREA - 8 - 62);
         assert!(find(&mut v, "csd").is_none());
+    }
+
+    #[test]
+    fn a_damaged_area_is_made_whole_and_keeps_the_files_it_can() {
+        let mut v = fresh();
+        for n in ["one", "two", "three"] {
+            let a = create(&mut v, n, 0x1B).unwrap();
+            write(&mut v, a, 0, n.as_bytes()).unwrap();
+        }
+        let (two, good, free) = (find(&mut v, "two").unwrap(), v.clone(), free_addr(&mut v));
+        let mut left = |at: u32, n: u32| {
+            let mut v = good.clone();
+            v.set_long(at, n);
+            init(&mut v);
+            let a = create(&mut v, "new", 0x1B).unwrap();
+            write(&mut v, a, 0, &[7; 100]).unwrap();
+            ["one", "two", "three"].map(|n| find(&mut v, n).is_some_and(|a| read(&mut v, a, 0, 9) == n.as_bytes()))
+        };
+        assert_eq!(left(two + 32, 0x1234_5678), [true; 3], "a bad link: the size leads on");
+        assert_eq!(left(two + 40, 0), [true; 3], "a bad size: the link leads on");
+        assert_eq!(left(4, 0x5000), [true; 3], "a bad address of the free block");
+        assert_eq!(left(free + 40, 0), [true; 3], "a free block without a size");
+        assert_eq!(left(two, 0), [true, false, false], "a block without a name ends the chain");
+        let mut same = good.clone();
+        init(&mut same);
+        assert!(same == good, "a whole area stays as it is");
+        let mut wild: Vec<u8> = (0..AREA).map(|i| (i * i * 31 >> 7) as u8).collect();
+        wild.set_long(0, SYNC);
+        init(&mut wild);
+        assert!(create(&mut wild, "new", 0x1B).is_ok() || free_space(&mut wild) < HDR);
     }
 
     #[test]
