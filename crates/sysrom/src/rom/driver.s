@@ -60,7 +60,7 @@ SINGLE    equ $7FFFFFFF
 SECV      equ 2324
 SECA      equ 2304
 * 22.5 kHz: how long before its clock reference a sector goes, how long before its time the first picture may start
-LEAD      equ 300
+LEAD      equ 600-IMPEG*180
 STARTONE  equ 440-IMPEG*140
 STARTSYNC equ 530-IMPEG*230
 * the same for a film of another rate than 25 pictures a second
@@ -167,6 +167,10 @@ S_SYNC    equ S_SIZE+8
 S_PART    equ S_SIZE+12
 * the half whose device came first and so has the kernel's storage; for pictures the made module holds the rest of it
 S_HOME    equ S_SIZE+16
+* packs from memory that still go in the play's first timer turn
+S_MORE    equ S_SIZE+20
+* this play or jump has shown a picture
+S_SHOWN   equ S_SIZE+21
 * the original's sizes (seen in call logs), so that a title's own memory lands at the same place
 STATIC    equ $1B4
 ROOM_A    equ $1C0
@@ -729,10 +733,10 @@ play      bsr getmap
           move.w #$0F2F,V_IER
           move.w #C_STOP,V_CMD
           move.w MD_STREAM(a0),V_STREAM
-          clr.b S_STOP(a2)
-          bsr fit
 * decoding goes on before the play starts: with no data for three fields the chip shows the first picture
           move.w #C_DECODE,V_CMD
+          clr.b S_STOP(a2)
+          bsr fit
           bsr place
 * the original asks for its picture memory at a play that finds none held, 5 lines (call logs, 20 plays)
           moveq #W_PLAY,d0
@@ -1306,9 +1310,9 @@ next      tst.b H_PLAY(a3)
 .wait     moveq #0,d1
           rts
 jump      move.w #C_STOP,V_CMD
+          move.w #C_DECODE,V_CMD
           bsr nofeed
           move.w #$0F2F,V_IER
-          move.w #C_DECODE,V_CMD
           move.l R_A1(a5),d0
           tst.l H_SIZE(a3)
           beq.s .set
@@ -1425,6 +1429,7 @@ endplay   tst.b H_PLAY(a3)
 nofeed    tst.w H_AUD(a3)
           bne.s .clear
           move.w #$072F,V_IER
+          clr.b S_SHOWN(a2)
 .clear    clr.b H_START(a3)
           clr.b H_CLKON(a3)
           clr.b H_HAVEPT(a3)
@@ -1538,7 +1543,11 @@ irq       movem.l d2-d7/a1/a4-a5,-(sp)
 .feed     lea S_VID(a2),a3
           btst #8,d6
           beq.s .out
-          bsr feed
+.more     bsr feed
+          tst.b S_MORE(a2)
+          beq.s .out
+          subq.b #1,S_MORE(a2)
+          bra.s .more
 .out      move.w d6,d0
           or.w d7,d0
           btst #8,d0
@@ -1583,7 +1592,7 @@ pictures  moveq #0,d4
           btst #1,d4
           bne.s .shown
 * before the first picture the new values count from the field after the first data
-          tst.b H_START(a3)
+          tst.b S_SHOWN(a2)
           bne.s .tell
           btst #11,d6
           beq.s .tell
@@ -1592,7 +1601,8 @@ pictures  moveq #0,d4
           bsr playmap
           bsr sequence
           bra.s .tell
-.shown    tst.b H_DRAIN(a3)
+.shown    st S_SHOWN(a2)
+          tst.b H_DRAIN(a3)
           bne.s .field
           move.w #$072F,V_IER
 .field    tst.b H_START(a3)
@@ -1644,10 +1654,6 @@ pictures  moveq #0,d4
 .out      rts
 bits      dc.w 4,EV_PIC,2,EV_GOP,1,EV_SOS,8,EV_LPD,$200,EV_EOS,$400,EV_EOI,$20,EV_BUF,0
 
-* size, time code and number of the picture into the map; a new size is an event
-newsize   bsr playmap
-          moveq #0,d0
-          move.w V_TCHM,d1
 * the chip showed the first picture by itself: the play starts with the next one
 ahead     moveq #$0F,d0
           and.w V_PRPA,d0
@@ -1661,6 +1667,10 @@ ahead     moveq #$0F,d0
 * a picture's time at 22.5 kHz for 23.976, 24, 25, 29.97 and 30 pictures a second
 periods   dc.w 938,938,900,751,750
 
+* size, time code and number of the picture into the map; a new size is an event
+newsize   bsr playmap
+          moveq #0,d0
+          move.w V_TCHM,d1
           move.w d1,d2
           lsr.w #6,d1
           andi.w #$1F,d1
@@ -1858,6 +1868,11 @@ feed      tst.b H_PLAY(a3)
           bne .out
           bra.s .go
 .begin    bsr setclock
+          tst.w H_AUD(a3)
+          bne.s .check
+          tst.l H_SIZE(a3)
+          beq.s .check
+          move.b #2,S_MORE(a2)
           bra.s .check
 .go       tst.w H_AUD(a3)
           bne.s .copy
