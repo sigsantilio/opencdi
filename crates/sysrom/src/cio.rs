@@ -122,18 +122,20 @@ impl Kernel {
             return o;
         }
         // Typical times of library calls made by titles.
+        let cart = self.cart.is_some();
         self.extra_lines += match func {
             // 8 to 11 lines, 9 and 53 to 59
             0x0E => 9,
             0x27 => 9,
-            0x2B => 56,
+            0x1E => if cart { 4 } else { 5 },
+            0x2B => if cart { 45 } else { 56 },
             0x1B => 197,
             0x1C => 269,
-            0x23 => 12,
+            0x23 => if cart { 0 } else { 8 },
             0x24 => 10,
             // 86 and 88 lines in all
             0x25 => 7,
-            0x2A => 46,
+            0x2A => if cart { 35 } else { 46 },
             _ => 0,
         };
         if self.debug {
