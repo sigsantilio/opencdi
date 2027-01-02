@@ -1334,8 +1334,8 @@ impl Dvc {
     pub fn audio_gains(&self) -> Option<[f32; 4]> {
         let g = if self.impeg {
             let r = &self.impeg_regs[IMPEG_ATT..IMPEG_ATT + 4];
-            // IMPEG: 6-bit fields in 2 dB steps, 0x3F mute.
-            r.iter().map(|&b| if b & 0x3F == 0x3F { 0.0 } else { 10f32.powf(-((b & 0x3F) as f32) / 10.0) }).collect::<Vec<f32>>()
+            // IMPEG: 6-bit fields in 1 dB steps, 0x3F mute.
+            r.iter().map(|&b| if b & 0x3F == 0x3F { 0.0 } else { 10f32.powf(-((b & 0x3F) as f32) / 20.0) }).collect::<Vec<f32>>()
         } else {
             let r = &self.fma_regs[FMA_ATT..FMA_ATT + 4];
             // VMPEG: 1 dB steps, bit 7 mute.
@@ -2841,7 +2841,7 @@ mod impeg_tests {
         d.write_word(0xE0420C, 0x003F);
         d.write_word(0xE0420E, 0x3F00);
         assert_eq!(d.audio_gains(), None);
-        d.write_word(0xE0420C, 0x0A3F);
+        d.write_word(0xE0420C, 0x143F);
         let g = d.audio_gains().unwrap();
         assert!((g[0] - 0.1).abs() < 1e-4 && g[1] == 0.0 && g[2] == 1.0 && g[3] == 0.0);
     }
