@@ -3126,3 +3126,26 @@ fn a_fork_returns_early_for_its_own_child_only() {
     k.fork_returns(&mut h, c, 5);
     assert_eq!((due(&k), k.forking), (h.cycles() + 5 * h.cycles_per_line() as u64, None));
 }
+
+#[test]
+fn an_alarm_set_just_before_a_tick_counts_from_that_tick() {
+    let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+    h.run_lines(&mut k, 50);
+    let ci = k.cur.unwrap();
+    let line = h.cycles_per_line() as u64;
+    let mut due = |h: &mut TestHost, k: &mut Kernel| {
+        let mut r = Regs::default();
+        (r.d[1], r.d[2], r.d[3]) = (1, 0x100, 2);
+        assert!(matches!(k.call(h, ci, 0x56, &mut r), Out::Done));
+        k.alarms.last().unwrap().due
+    };
+    let next = k.tick(&h);
+    while k.tick(&h) == next {
+        h.run_lines(&mut k, 1);
+    }
+    assert_eq!(due(&mut h, &mut k), next + 3, "just after a tick");
+    while k.tick_at(&h, h.cycles() + 10 * line) == next + 1 {
+        h.run_lines(&mut k, 1);
+    }
+    assert_eq!((k.tick(&h), due(&mut h, &mut k)), (next + 1, next + 4), "ten lines before the next one");
+}

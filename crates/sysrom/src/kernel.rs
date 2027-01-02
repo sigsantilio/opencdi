@@ -414,7 +414,7 @@ impl Kernel {
         self.tick_at(h, h.cycles())
     }
 
-    fn tick_at(&self, h: &dyn Host, cycles: u64) -> u64 {
+    pub(crate) fn tick_at(&self, h: &dyn Host, cycles: u64) -> u64 {
         let t = Self::tick_cycles(h);
         (cycles + t - self.boot_tick % t) / t
     }
@@ -873,7 +873,14 @@ impl Kernel {
             0x53 if !r.sup && matches!(func & 0x7FFF, 4 | 6 | 8) => 4,
             0x53 => 3,
             // 29 to 31 lines from a title, in system state 16 to 20 to set an alarm and 10 to 12 to delete one
-            0x56 => match (r.sup, func) { (false, _) => 28, (true, 0) => 10, _ => 17 },
+            0x56 => match (r.sup, func, cart) {
+                (false, 0, true) => if r.ccr & 1 != 0 { 4 } else { 8 },
+                (false, 0, false) => if r.ccr & 1 != 0 { 5 } else { 11 },
+                (false, _, true) => 23,
+                (false, ..) => 28,
+                (true, 0, _) => 10,
+                _ => 17,
+            },
             0x27 if cart => 2,
             0x57 | 0x08 | 0x27 | 0x15 | 0x82 => 3,
             0x09 => if cart { 2 } else { 4 },
@@ -2175,7 +2182,9 @@ impl Kernel {
                     n.a[6] = self.globals;
                     n
                 });
-                self.alarms.push(Alarm { id, pid: ci as u16, sig: r.d[2] as u16, due: self.tick(h) + ticks, period: if f == 2 { ticks } else { 0 }, routine });
+                // the clock is read some way into the call, so an alarm set just before a tick counts from that tick
+                let late = match (r.sup, self.cart.is_some()) { (true, _) => 0, (_, true) => 12, _ => 15 };
+                self.alarms.push(Alarm { id, pid: ci as u16, sig: r.d[2] as u16, due: self.tick_at(h, h.cycles() + late * h.cycles_per_line() as u64) + ticks, period: if f == 2 { ticks } else { 0 }, routine });
                 r.d[0] = id;
                 Out::Done
             }
