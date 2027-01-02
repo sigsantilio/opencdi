@@ -869,6 +869,19 @@ fn a_request_to_the_extension_module_takes_six_lines_after_its_code() {
 }
 
 #[test]
+fn with_a_cartridge_the_extension_module_s_storage_lies_in_the_cartridge_ram() {
+    let (mut h, mut k) = ext_title();
+    k.cart = Some(Default::default());
+    k.mem.add_bank_first(crate::mem::Bank::new(crate::cart::RAM_COLOR, 0x9000, 0xA000));
+    h.run_lines(&mut k, 3000);
+    let e = k.ext.unwrap();
+    assert!((0x9000..0x9F01).contains(&e.stat.0) && e.stat.1 == 0x100 && h.read_u32(e.stat.0 + 0x46) != 0, "{e:X?}");
+    assert_eq!(h.read_u32(0x7000), 0x2000_0003);
+    k.release_ext(&mut h);
+    assert_eq!(k.mem.alloc_user(crate::cart::RAM_COLOR, 0x100), Some(e.stat), "the storage is returned");
+}
+
+#[test]
 fn the_extension_module_stays_until_its_own_path_closes() {
     let (mut h, mut k) = ext_title();
     h.run_lines(&mut k, 3000);

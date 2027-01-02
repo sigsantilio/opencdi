@@ -11,6 +11,7 @@ pub const CALL_DRV_GET: u16 = 0x101;
 const EXT_SUBS: u16 = 0x40;
 // One block holds the path descriptor, the driver's static storage, the caller's register image and the two stacks.
 const STATIC: u32 = 0x80;
+const STATIC_BYTES: u32 = 0x100;
 const IMAGE: u32 = 0x180;
 const ALARM_STACK: u32 = 0x600;
 const BLOCK: u32 = 0xC00;
@@ -27,6 +28,8 @@ pub struct Ext {
     pub path: usize,
     pub(crate) table: u32,
     pub(crate) block: (u32, u32),
+    // the driver's static storage; its size is 0 when it is part of the block
+    pub(crate) stat: (u32, u32),
 }
 
 impl Kernel {
@@ -68,9 +71,15 @@ impl Kernel {
         }
         self.dir.entries[i].links += 1;
         let table = self.dir.entries[i].addr + self.dir.entries[i].hdr.exec;
-        h.write_u32(block.0 + STATIC + DRV_SET, self.stub_addr(CALL_DRV_SET));
-        h.write_u32(block.0 + STATIC + DRV_GET, self.stub_addr(CALL_DRV_GET));
-        self.ext = Some(Ext { owner: ci, path, table, block });
+        // with a cartridge the storage lies at the top of the cartridge's RAM; the title writes an address in it as decimal digits, 24 lines longer for eight than for four
+        let high = if self.cart.is_some() { self.mem.alloc_user(crate::cart::RAM_COLOR, STATIC_BYTES) } else { None };
+        let stat = high.unwrap_or((block.0 + STATIC, 0));
+        for o in (0..stat.1).step_by(4) {
+            h.write_u32(stat.0 + o, 0);
+        }
+        h.write_u32(stat.0 + DRV_SET, self.stub_addr(CALL_DRV_SET));
+        h.write_u32(stat.0 + DRV_GET, self.stub_addr(CALL_DRV_GET));
+        self.ext = Some(Ext { owner: ci, path, table, block, stat });
         self.enter_ext(h, ci, r, 0)
     }
 
@@ -98,7 +107,7 @@ impl Kernel {
         h.write_u32(e.block.0 + 0x0A, image);
         let mut n = *r;
         n.a[1] = e.block.0;
-        n.a[2] = e.block.0 + STATIC;
+        n.a[2] = e.stat.0;
         n.a[4] = desc;
         n.a[5] = image;
         n.a[6] = self.globals;
@@ -152,6 +161,9 @@ impl Kernel {
         let Some(e) = self.ext.take() else { return };
         self.drop_alarms(|a| a.routine.is_some());
         self.mem.free(e.block.0, e.block.1);
+        if e.stat.1 > 0 {
+            self.mem.free(e.stat.0, e.stat.1);
+        }
         let exec = e.table;
         if let Some(i) = self.dir.entries.iter().position(|m| m.addr + m.hdr.exec == exec) {
             if let Some((a, s)) = self.dir.unlink(i) {

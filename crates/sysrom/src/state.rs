@@ -13,7 +13,7 @@ use crate::ucm::{Fct, Gc, Lct, MapOut, SoundMap, Ucm};
 use crate::volume::{DirEntry, Volume};
 use std::collections::{HashMap, VecDeque};
 
-pub const VERSION: u32 = 34;
+pub const VERSION: u32 = 35;
 const MAGIC: &[u8; 4] = b"SYSK";
 
 pub struct Reader<'a> {
@@ -188,7 +188,7 @@ st_struct!(Cdda { block, lba, left, next_due });
 st_struct!(TrapBind { entry, a6, block, answered });
 st_struct!(Nest { saved, then, prev, stack });
 st_struct!(SvcTables { sys, usr, hook_stack, a3, owner });
-st_struct!(Ext { owner, path, table, block });
+st_struct!(Ext { owner, path, table, block, stat });
 st_struct!(Cart { config, pid, deadline, gdevs, gpaths, irqs, irq_stack, area });
 st_struct!(GDev { desc, fm, drv, stat, entry });
 st_struct!(GPath { dev, block, image, io });
