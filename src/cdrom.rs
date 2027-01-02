@@ -55,7 +55,7 @@ pub struct CdTrack {
     pub file_index: usize,
     pub file_offset: u64,
     pub chd_unit_start: u32,    // Physical CHD unit index of stored sector 0 (tracks padded to CD_TRACK_PADDING)
-    pub chd_audio_swap: bool,   // CHD TYPE:AUDIO / VAUDIO frames are stored in big-endian 16-bit order
+    pub chd_audio_swap: bool,   // CHD TYPE:AUDIO / VAUDIO frames and audio in MOTOROLA files are stored in big-endian 16-bit order
 }
 
 impl CdTrack {
@@ -318,12 +318,14 @@ struct CueTrackDef {
     idx00: Option<u32>,
     idx01: u32,
     has_idx01: bool,
+    big_endian: bool,
 }
 
 fn parse_cue_sheet(content: &str) -> (Vec<String>, Vec<CueTrackDef>) {
     let mut file_names: Vec<String> = Vec::new();
     let mut parsed_tracks: Vec<CueTrackDef> = Vec::new();
     let mut current_file_idx: Option<usize> = None;
+    let mut big_endian = false;
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -342,6 +344,7 @@ fn parse_cue_sheet(content: &str) -> (Vec<String>, Vec<CueTrackDef>) {
                 parts.get(1).copied()
             };
             if let Some(name) = fname {
+                big_endian = parts.last().is_some_and(|p| p.eq_ignore_ascii_case("MOTOROLA"));
                 file_names.push(name.to_string());
                 current_file_idx = Some(file_names.len() - 1);
             }
@@ -370,6 +373,7 @@ fn parse_cue_sheet(content: &str) -> (Vec<String>, Vec<CueTrackDef>) {
                     idx00: None,
                     idx01: 0,
                     has_idx01: false,
+                    big_endian,
                 });
             }
         } else if parts[0].eq_ignore_ascii_case("PREGAP") {
@@ -403,6 +407,37 @@ fn parse_cue_sheet(content: &str) -> (Vec<String>, Vec<CueTrackDef>) {
     }
 
     (file_names, parsed_tracks)
+}
+
+// Where the sectors of a file start and how many bytes they take: the samples of a WAV file, or else the whole file.
+fn wave_samples(file: &mut File) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+    let size = file.metadata()?.len();
+    let mut head = [0u8; 12];
+    if size < 12 || file.read_exact(&mut head).is_err() || &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
+        return Ok((0, size));
+    }
+    let mut pos = 12u64;
+    let mut cd_format = false;
+    while pos + 8 <= size {
+        let mut chunk = [0u8; 8];
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut chunk)?;
+        let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as u64;
+        pos += 8;
+        if &chunk[..4] == b"data" {
+            if !cd_format {
+                return Err("a WAV file must hold 16-bit stereo sound at 44100 Hz".into());
+            }
+            return Ok((pos, len.min(size - pos)));
+        }
+        if &chunk[..4] == b"fmt " && len >= 16 {
+            let mut f = [0u8; 16];
+            file.read_exact(&mut f)?;
+            cd_format = f[2..4] == [2, 0] && f[4..8] == 44100u32.to_le_bytes() && f[14..16] == [16, 0];
+        }
+        pos += len + (len & 1);
+    }
+    Err("WAV file without sound data".into())
 }
 
 fn build_cue_tracks(parsed_tracks: &[CueTrackDef], file_sizes: &[u64]) -> (Vec<CdTrack>, u32) {
@@ -452,7 +487,7 @@ fn build_cue_tracks(parsed_tracks: &[CueTrackDef], file_sizes: &[u64]) -> (Vec<C
             file_index: pt.file_index,
             file_offset: (start_in_file as u64) * (pt.sector_size as u64),
             chd_unit_start: 0,
-            chd_audio_swap: false,
+            chd_audio_swap: pt.big_endian && pt.control & 0x40 == 0,
         });
 
         file_synth_gap += pt.postgap_sectors;
@@ -585,7 +620,17 @@ impl CdRom {
                 return Err(format!("No files found in CUE sheet {:?}", path_ref).into());
             }
 
+            let mut data_starts: Vec<u64> = Vec::with_capacity(files.len());
+            for ((file, size), name) in files.iter_mut().zip(&mut file_sizes).zip(&file_names) {
+                let (start, len) = wave_samples(file).map_err(|e| format!("{}: {}", name, e))?;
+                data_starts.push(start);
+                *size = len;
+            }
+
             let (mut tracks, mut total_sectors) = build_cue_tracks(&parsed_tracks, &file_sizes);
+            for t in &mut tracks {
+                t.file_offset += data_starts.get(t.file_index).copied().unwrap_or(0);
+            }
 
             if tracks.is_empty() {
                 let sec_size = CD_SECTOR_RAW_SIZE;
@@ -1206,7 +1251,7 @@ impl CdRom {
                         if file.read_exact(out_sector).is_err() {
                             return false;
                         }
-                        if out_sector[0..12] == CD_SWAPPED_SYNC_HEADER {
+                        if out_sector[0..12] == CD_SWAPPED_SYNC_HEADER || (track.chd_audio_swap && out_sector[0..12] != CD_SYNC_HEADER) {
                             for pair in out_sector.chunks_exact_mut(2) {
                                 pair.swap(0, 1);
                             }
@@ -1314,6 +1359,45 @@ impl CdRom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_tracks_in_wav_and_motorola_files_read_like_a_bin() {
+        let dir = std::env::temp_dir().join(format!("opencdi-wav-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pcm: Vec<u8> = (0..CD_SECTOR_RAW_SIZE * 6).map(|i| (i * 7 + i / 251) as u8).collect();
+        let wav = |rate: u32| {
+            let mut w = b"RIFF\0\0\0\0WAVELIST\x03\0\0\0abc\0fmt \x10\0\0\0\x01\0\x02\0".to_vec();
+            w.extend(rate.to_le_bytes());
+            w.extend((rate * 4).to_le_bytes());
+            w.extend([4, 0, 16, 0]);
+            w.extend(b"data");
+            w.extend((pcm.len() as u32).to_le_bytes());
+            w.extend(&pcm);
+            w.extend(vec![0x55; CD_SECTOR_RAW_SIZE * 2]);
+            w
+        };
+        std::fs::write(dir.join("a.bin"), &pcm).unwrap();
+        std::fs::write(dir.join("a.wav"), wav(44100)).unwrap();
+        std::fs::write(dir.join("b.wav"), wav(48000)).unwrap();
+        std::fs::write(dir.join("a.raw"), pcm.chunks(2).flat_map(|p| [p[1], p[0]]).collect::<Vec<u8>>()).unwrap();
+        let open = |file: &str, kind: &str| {
+            let cue = dir.join("a.cue");
+            std::fs::write(&cue, format!("FILE \"{file}\" {kind}\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 00 00:00:02\n    INDEX 01 00:00:03\n")).unwrap();
+            CdRom::open(&cue)
+        };
+        let mut bin = open("a.bin", "BINARY").unwrap();
+        for (file, kind) in [("a.wav", "WAVE"), ("a.raw", "MOTOROLA")] {
+            let mut cd = open(file, kind).unwrap();
+            assert_eq!((cd.total_sectors, cd.tracks[1].start_lba), (6, 3), "{kind}");
+            for lba in 0..6 {
+                let (mut a, mut b) = ([0u8; CD_SECTOR_RAW_SIZE], [0u8; CD_SECTOR_RAW_SIZE]);
+                assert!(bin.read_sector(lba, &mut a) && cd.read_sector(lba, &mut b));
+                assert!(a == b, "{kind} sector {lba}");
+            }
+        }
+        assert!(open("b.wav", "WAVE").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_parse_drive_letter() {
