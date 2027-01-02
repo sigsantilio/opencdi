@@ -47,6 +47,10 @@ PACKWORK  equ 232+IMPEG*26
 PACKREST  equ 155+IMPEG*17
 IDLEWORK  equ 17
 TURNWORK  equ 265-IMPEG*8
+* the same in a play from memory
+MEMTURN   equ 143-IMPEG*40
+MEMSOUND  equ 68
+MEMPACK   equ 446+IMPEG*13
 SINGLE    equ $7FFFFFFF
 SECV      equ 2324
 SECA      equ 2304
@@ -1535,6 +1539,9 @@ irq       movem.l d2-d7/a1/a4-a5,-(sp)
           tst.b S_VID+H_PLAY(a2)
           beq.s .idle
           move.w #TURNWORK,d0
+          tst.l S_VID+H_SIZE(a2)
+          beq.s .work
+          move.w #MEMTURN,d0
 .work     dbra d0,.work
 .idle     movem.l (sp)+,d2-d7/a1/a4-a5
           moveq #0,d1
@@ -1862,16 +1869,22 @@ feed      tst.b H_PLAY(a3)
           ori.w #$10,d0
           move.w d0,(a0)
 * the signal goes in the middle of the time the original takes for a pack (Lost Eden's polling loop, phase of the signals in three games)
-.free     move.w #PACKWORK,d0
+.free     move.l a5,d0
+          bne.s .buffers
+          move.w #MEMPACK,d0
+          tst.w H_AUD(a3)
+          beq.s .held
+          moveq #MEMSOUND,d0
+.held     dbra d0,.held
+          bra .loop
+.buffers  move.w #PACKWORK,d0
 .work     dbra d0,.work
           bsr.s .given
           move.w #PACKREST,d0
 .rest     dbra d0,.rest
           rts
-.given    move.l a5,d0
-          beq.s .loop
 * the play buffer is free again and its signal goes
-          bclr #0,(a5)
+.given    bclr #0,(a5)
           clr.l 24(a5)
           move.l 6(a5),d0
           move.l H_NEXT(a3),d4
