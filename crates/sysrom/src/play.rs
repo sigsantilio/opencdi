@@ -181,10 +181,12 @@ impl Kernel {
             if left > ABORT_ALARM_LEFT && !self.ucm.volume_set && self.cart.is_none() && !h.mono4() {
                 self.extra_lines += ABORT_ALARM_LINES;
             }
+            let signal = h.read_u16(self.plays[0].pcb + 2) != 0;
             self.abort_play(h, ci, 0);
             self.extra_lines += self.map_wait_490(h);
             // The title's handler starts 19 to 24 lines after the call, 2 to 4 later than ours did
-            self.extra_lines += if self.cart.is_some() { 7 } else { 3 };
+            // with a cartridge on the 220 the time is that of the signal the play's block names
+            self.extra_lines += match (self.cart.is_some(), signal || h.mono4()) { (true, true) => 7, (true, false) => 0, _ => 3 };
             Out::Done
         } else {
             // SS_Abort with no play in progress on the drive returns E$Abort.
