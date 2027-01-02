@@ -662,7 +662,8 @@ impl Kernel {
                         Dev::Cd { e, pos: 0 }
                     }
                     None => {
-                        self.extra_lines += self.new_dir_lines(h, &p, false);
+                        // more than the directory's read and a missing NVRAM name
+                        self.extra_lines += self.new_dir_lines(h, &p, false) + if self.cart.is_some() { 33 } else { 30 };
                         r.a[0] += name.len() as u32;
                         return Out::Err(E_PNNF);
                     }

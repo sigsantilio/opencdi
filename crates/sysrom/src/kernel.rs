@@ -630,14 +630,13 @@ impl Kernel {
         let cart = self.cart.is_some();
         match (call, r.d[1] & 0xFFFF, r.d[2] & 0xFFFF) {
             // 0.2 lines more than with 5; the 220 agrees with 5
-            (0x8E, 0x56, 0x0A) if cart && mono4 => 7,
             (0x8E, 0x56, 0x0A) => if cart { 5 } else { 3 },
             // 0.3 to 0.5 lines more than without
             (0x8E, 0x56, 0x04) if cart => 4,
             (0x8E, 0x56, 0x04) if !cart => 6,
             (0x5C, ..) if !cart => 6,
             (0x8E, 0x56, 0x0D) if !cart => 9,
-            (0x8E, 0x0600, 0x0A) => 7,
+            (0x8E, 0x0600, 0x0A) => if cart && mono4 { 3 } else { 7 },
             // 62.8 lines a round of one-byte writes with a seek before each
             (0x88 | 0x8A, ..) if cart => 7,
             // 0.6 to 0.8 lines more from call to call
