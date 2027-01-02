@@ -2127,7 +2127,8 @@ impl Dvc {
         // fallback to standard centered full-screen placement. Otherwise allow negative signed offsets
         // (e.g. mv_pos y=-8) and clip visible rows/columns cleanly.
         let pos_x = if raw_win_w >= 0x7FFF || raw_pos_x >= 384 || raw_pos_x + (win_w as isize) <= 0 {
-            (384isize - pic_w as isize).max(0) / 2
+            let shown_w = if self.vcd_pixel_clock_13_5 { pic_w * 10 / 9 } else { pic_w };
+            (384isize - shown_w as isize).max(0) / 2
         } else {
             raw_pos_x
         };
@@ -2143,21 +2144,16 @@ impl Dvc {
             return;
         }
         let row = (off_y + (active_y - pos_y) as usize) * pic_w + off_x;
-        // One picture pixel per normal-resolution pixel, so two high-resolution pixels each; no scaling.
-        for col in 0..win_w {
-            let dst_x = pos_x + col as isize;
-            if dst_x < 0 {
-                continue;
-            }
-            let x = (dst_x as usize) * 2;
-            if x + 1 >= 768 {
+        // One picture pixel covers two high-resolution pixels at 15 MHz, or 20/9 of one at the Video CD's 13.5 MHz.
+        let left = pos_x * 2;
+        for x in left.max(0) as usize..768 {
+            let rel = (x as isize - left) as usize;
+            let col = if self.vcd_pixel_clock_13_5 { rel * 9 / 20 } else { rel / 2 };
+            if col >= win_w {
                 break;
             }
-            let pixel = self.framebuffer[row + col];
-            out[x] = pixel;
-            out[x + 1] = pixel;
+            out[x] = self.framebuffer[row + col];
             present[x] = true;
-            present[x + 1] = true;
         }
     }
 }
@@ -2917,6 +2913,26 @@ mod trick_and_sync_tests {
         assert!(d.video_armed);
         assert_eq!(d.underflow_count, 0);
         assert_eq!(d.get_fmv_word(FMV_ISR) & (FMV_IRQ_EOD | FMV_IRQ_ESI | FMV_IRQ_NDAT), 0);
+    }
+
+    #[test]
+    fn video_cd_clock_widens_the_picture_to_the_full_line() {
+        let mut d = Dvc::new();
+        d.has_valid_frame = true;
+        d.video_width = 352;
+        d.video_height = 240;
+        for (i, px) in d.framebuffer[..352].iter_mut().enumerate() {
+            *px = 0xFF00_0000 | i as u32;
+        }
+        d.window = [0, 0, 240, 348, 0, 4];
+        let mut out = [0u32; 768];
+        let mut present = [false; 768];
+        d.get_scanline(0, &mut out, &mut present);
+        assert!(present[695] && !present[696]);
+        d.vcd_pixel_clock_13_5 = true;
+        d.get_scanline(0, &mut out, &mut present);
+        assert!(present.iter().all(|&p| p));
+        assert_eq!((out[0], out[20], out[767]), (0xFF00_0004, 0xFF00_000D, 0xFF00_0000 | (4 + 767 * 9 / 20)));
     }
 
     #[test]

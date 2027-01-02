@@ -850,6 +850,7 @@ impl Cdic {
         let is_toc = self.disc_mode == 4 || self.command == 0x27 || self.disc_command == 0x27;
 
         let mut sector_buf = [0u8; CD_SECTOR_RAW_SIZE];
+        let mut headerless = false;
         if !is_toc {
             if !cd.read_sector(self.curr_lba, &mut sector_buf) {
                 error!("CDIC process_sector: read_sector({}) failed!", self.curr_lba);
@@ -857,7 +858,7 @@ impl Cdic {
             }
 
             // Detect if dealing with byteswapped loose-bin / CHD image
-            if sector_buf[0] == 0xFF && sector_buf[1] == 0x00 {
+            if sector_buf[..12] == [0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF] {
                 info!("CDIC: Byteswapping detected on LBA={}", self.curr_lba);
                 self.cd_byteswap = true;
             }
@@ -879,7 +880,11 @@ impl Cdic {
 
             // Mode 2 sector filtering (Command 0x2A only delivers Mode 2 sectors; skip non-Mode 2 gap/pad sectors,
             // while concealing CloneCD 0x55 unreadable-sector placeholders to keep real-time frame/audio cadence intact)
-            if self.disc_mode == 2 {
+            // An audio track has no headers to filter on, so the driver gets its sectors as they are and rejects them.
+            headerless = sector_buf[1..11] != [0xFF; 10]
+                && !Self::is_clonecd_unreadable_placeholder(&sector_buf)
+                && cd.track_at_lba(self.curr_lba).is_some_and(|t| t.control & 0x40 == 0);
+            if self.disc_mode == 2 && !headerless {
                 if sector_buf[15] != 2 {
                     if self.command == 0x2A
                         && Self::is_clonecd_unreadable_placeholder(&sector_buf)
@@ -974,7 +979,7 @@ impl Cdic {
         let base_offset = ((self.data_buffer & 0x0005) as usize) * 0x0A00;
         let mut dev_idx = base_offset;
 
-        let is_audio_sel = !is_toc && sector_buf[15] == 2 && self.is_mode2_audio_selected(&sector_buf);
+        let is_audio_sel = !is_toc && !headerless && sector_buf[15] == 2 && self.is_mode2_audio_selected(&sector_buf);
 
         // Copy sector header + subheader 1 (bytes 12..20)
         for i in 12..20 {
@@ -1416,6 +1421,43 @@ mod tests {
         let toc = Cdic::build_toc_packets(&cd);
         assert_eq!(toc[0], [0x01, 0xA0, 0x01, 0x00, 0x00]); // Track 1 audio, A0 PSEC = 0x00 (CD-i Ready)
         assert_eq!(toc[3], [0x01, 0x01, 0x15, 0x24, 0x00]); // Track 1 INDEX 01 = 69150 + 150 = 69300 = 15:24:00
+    }
+
+    fn music_disc(name: &str, sector: &[u8; 2352]) -> Option<CdRom> {
+        let dir = std::env::temp_dir().join(format!("opencdi-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m.bin"), sector.repeat(40)).unwrap();
+        std::fs::write(dir.join("m.cue"), "FILE \"m.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n").unwrap();
+        let cd = CdRom::open(dir.join("m.cue")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(cd)
+    }
+
+    #[test]
+    fn a_data_read_on_an_audio_track_delivers_its_sectors() {
+        let mut cd = music_disc("cdic-music", &[0x11; 2352]);
+        let mut c = Cdic::new();
+        c.write_reg(0x00, 0x2A);
+        c.write_reg(0x02, 0x0002);
+        c.write_reg(0x04, 0x0000);
+        c.write_reg(0x3FE, 0xC000);
+        c.step_cycles(CD_SECTOR, CD_SECTOR, &mut cd);
+        assert_ne!(c.x_buffer & 0x8000, 0);
+        assert_eq!(c.audio.total_sectors_decoded, 0);
+    }
+
+    #[test]
+    fn music_that_starts_like_a_swapped_sync_pattern_is_not_swapped() {
+        let mut sector = [0x11; 2352];
+        sector[..2].copy_from_slice(&[0xFF, 0x00]);
+        let mut cd = music_disc("cdic-swap", &sector);
+        let mut c = Cdic::new();
+        c.write_reg(0x00, 0x2A);
+        c.write_reg(0x02, 0x0002);
+        c.write_reg(0x04, 0x0000);
+        c.write_reg(0x3FE, 0xC000);
+        c.step_cycles(CD_SECTOR, CD_SECTOR, &mut cd);
+        assert!(!c.cd_byteswap);
     }
 
     #[test]

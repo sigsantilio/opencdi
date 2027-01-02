@@ -1835,8 +1835,7 @@ impl App {
                 }
                 GuiAction::EjectDisc => {
                     info!("Ejecting disc from CD-i drive");
-                    self.m.bus.slave.set_disc_inserted(false, false);
-                    self.m.bus.cdrom = None;
+                    self.m.bus.eject_disc();
                     self.disc_launched = false;
                     self.shell_ready_count = 0;
                     self.current_game_name = "No disc inserted (Standalone BIOS)".to_string();

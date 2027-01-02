@@ -1254,7 +1254,7 @@ pub extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
 mod tests {
     use super::*;
 
-    static SERIAL: Mutex<()> = Mutex::new(());
+    pub static SERIAL: Mutex<()> = Mutex::new(());
 
     // Synthetic Mono-I style image (reset vector plus filler), never real ROM bytes.
     fn synthetic_rom() -> Vec<u8> {
@@ -1526,14 +1526,14 @@ mod disc_control {
 
     struct Discs {
         paths: Vec<PathBuf>,
-        // The disc picked, and the one in the machine (differs while the tray is open).
+        // The disc picked, and the one in the machine (differs while the tray is open; None: no disc, or one no longer listed).
         index: usize,
-        inserted: usize,
+        inserted: Option<usize>,
         ejected: bool,
         initial: Option<(usize, String)>,
     }
 
-    static DISCS: Mutex<Discs> = Mutex::new(Discs { paths: Vec::new(), index: 0, inserted: 0, ejected: false, initial: None });
+    static DISCS: Mutex<Discs> = Mutex::new(Discs { paths: Vec::new(), index: 0, inserted: None, ejected: false, initial: None });
 
     const BASE: DiskControl = DiskControl {
         set_eject_state,
@@ -1610,7 +1610,7 @@ mod disc_control {
         let mut d = lock(&DISCS);
         d.paths = paths;
         d.index = index;
-        d.inserted = index;
+        d.inserted = Some(index);
         d.ejected = false;
         Ok(Some(disc))
     }
@@ -1620,7 +1620,7 @@ mod disc_control {
         let mut d = lock(&DISCS);
         d.paths.clear();
         d.index = 0;
-        d.inserted = 0;
+        d.inserted = None;
         d.ejected = false;
     }
 
@@ -1633,19 +1633,28 @@ mod disc_control {
                     return true;
                 }
                 d.ejected = false;
-                if d.index == d.inserted || d.index >= d.paths.len() {
+                if d.inserted == Some(d.index) {
                     return true;
                 }
-                (d.paths[d.index].clone(), d.index)
+                (d.paths.get(d.index).cloned(), d.index)
             };
             let mut core = lock(&CORE);
             let Some(m) = core.machine.as_mut() else { return false };
+            let Some(path) = path else {
+                m.bus.eject_disc();
+                if let Some(spec) = core.spec.as_mut() {
+                    spec.disc = None;
+                }
+                lock(&DISCS).inserted = None;
+                log(RETRO_LOG_INFO, "no disc in");
+                return true;
+            };
             match m.bus.change_disc(&path) {
                 Ok(()) => {
                     if let Some(spec) = core.spec.as_mut() {
                         spec.disc = Some(path.clone());
                     }
-                    lock(&DISCS).inserted = index;
+                    lock(&DISCS).inserted = Some(index);
                     log(RETRO_LOG_INFO, &format!("disc {} in: {}", index + 1, path.display()));
                     true
                 }
@@ -1692,13 +1701,15 @@ mod disc_control {
             match unsafe { info.as_ref() } {
                 None => {
                     d.paths.remove(i);
-                    if d.inserted > i {
-                        d.inserted -= 1;
+                    d.inserted = d.inserted.filter(|&n| n != i).map(|n| if n > i { n - 1 } else { n });
+                    if d.index > i {
+                        d.index -= 1;
                     }
                 }
                 Some(g) if !g.path.is_null() => {
                     // SAFETY: non-null NUL-terminated path string.
                     d.paths[i] = PathBuf::from(unsafe { CStr::from_ptr(g.path) }.to_string_lossy().into_owned());
+                    d.inserted = d.inserted.filter(|&n| n != i);
                 }
                 Some(_) => return false,
             }
@@ -1778,6 +1789,7 @@ mod disc_control {
 
         #[test]
         fn resolve_eject_index_and_label_work_together() {
+            let _one = lock(&crate::tests::SERIAL);
             let dir = std::env::temp_dir().join(format!("opencdi-discctl-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let list = dir.join("Game.m3u");
@@ -1798,6 +1810,30 @@ mod disc_control {
             assert!(unsafe { set_eject_state(true) });
             assert!(unsafe { set_image_index(0) });
             assert_eq!(unsafe { get_image_index() }, 0);
+
+            // Closing the tray puts in what the list says: no disc, a disc again, or a new one in the place of the old.
+            let disc = |name: &str| {
+                let cue = dir.join(format!("{name}.cue"));
+                std::fs::write(dir.join(format!("{name}.bin")), vec![0u8; 2352 * 200]).unwrap();
+                std::fs::write(&cue, format!("FILE \"{name}.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n")).unwrap();
+                CString::new(cue.to_str().unwrap()).unwrap()
+            };
+            let (a, b) = (disc("A"), disc("B"));
+            let replace = |i, path: &CStr| unsafe { replace_image_index(i, &retro_game_info { path: path.as_ptr(), data: std::ptr::null(), size: 0, meta: std::ptr::null() }) };
+            let close = |index| unsafe { set_image_index(index) && set_eject_state(false) };
+            let in_drive = || lock(&CORE).machine.as_ref().unwrap().bus.cdrom.is_some();
+            lock(&CORE).machine = Some(Machine::new());
+            assert!(replace(0, &a) && close(0) && in_drive());
+            assert!(unsafe { set_eject_state(true) } && close(2) && !in_drive());
+            assert!(unsafe { set_eject_state(true) } && close(0) && in_drive());
+            lock(&CORE).machine.as_mut().unwrap().bus.cdrom = None;
+            assert!(unsafe { set_eject_state(true) } && close(0) && !in_drive(), "the same disc is not read again");
+            assert!(unsafe { set_eject_state(true) } && replace(0, &b) && close(0) && in_drive());
+            lock(&CORE).machine = None;
+
+            // A removed entry moves the later ones down.
+            assert!(unsafe { set_eject_state(true) && set_image_index(1) && replace_image_index(0, std::ptr::null()) });
+            assert_eq!(unsafe { (get_num_images(), get_image_index()) }, (1, 0));
 
             clear();
             let _ = std::fs::remove_dir_all(&dir);

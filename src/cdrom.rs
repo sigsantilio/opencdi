@@ -204,6 +204,7 @@ pub struct CdRom {
     pub total_sectors: u32,
     pub tracks: Vec<CdTrack>,
     pub disc_type: u8, // 0x10 = CD-i, 0x20 = CD-ROM XA / CD-i Bridge / Video CD, 0x00 = CD-DA
+    pub music: bool,   // Only audio tracks and no CD-i data in the pregap
     pub volume_id: String,
     pub volume_set: String,
     pub publisher: String,
@@ -632,6 +633,7 @@ impl CdRom {
                 total_sectors,
                 tracks,
                 disc_type: 0x10,
+                music: false,
                 volume_id: String::new(),
                 volume_set: String::new(),
                 publisher: String::new(),
@@ -727,6 +729,7 @@ impl CdRom {
                 total_sectors,
                 tracks,
                 disc_type: 0x10,
+                music: false,
                 volume_id: String::new(),
                 volume_set: String::new(),
                 publisher: String::new(),
@@ -767,6 +770,7 @@ impl CdRom {
                 total_sectors,
                 tracks,
                 disc_type: 0x10,
+                music: false,
                 volume_id: String::new(),
                 volume_set: String::new(),
                 publisher: String::new(),
@@ -926,6 +930,7 @@ impl CdRom {
                 total_sectors,
                 tracks,
                 disc_type: 0x10,
+                music: false,
                 volume_id: String::new(),
                 volume_set: String::new(),
                 publisher: String::new(),
@@ -955,6 +960,7 @@ impl CdRom {
             total_sectors,
             tracks,
             disc_type,
+            music: false,
             volume_id: String::new(),
             volume_set: String::new(),
             publisher: String::new(),
@@ -963,8 +969,18 @@ impl CdRom {
         }
     }
 
+    /// Disc kind in the drive status: 1 music, 2 CD-i, 4 bridge disc.
+    pub fn status_kind(&self) -> u8 {
+        match (self.disc_type, self.music) {
+            (0x20, _) => 0x04,
+            (_, true) => 0x01,
+            _ => 0x02,
+        }
+    }
+
     fn detect_disc_type(&mut self) {
         let is_cdi_ready = Self::is_cdi_ready_layout(&self.tracks);
+        let only_audio = !self.tracks.is_empty() && self.tracks.iter().all(|t| (t.control & 0x40) == 0);
 
         let mut s16 = [0u8; CD_SECTOR_RAW_SIZE];
         if self.read_sector(16, &mut s16) {
@@ -987,6 +1003,13 @@ impl CdRom {
             if sys_id.starts_with(b"CD-RTOS CD-BRIDGE") {
                 info!("CD-ROM: Riconosciuto disco CD-RTOS CD-BRIDGE (Video CD / White Book), disc_type = 0x20");
                 self.disc_type = 0x20;
+            } else if only_audio && s16[..12] != CD_SYNC_HEADER {
+                info!("CD-ROM: music disc (audio tracks only, no data in the pregap), disc_type = 0x00");
+                (self.disc_type, self.music) = (0x00, true);
+                for name in [&mut self.volume_id, &mut self.volume_set, &mut self.publisher, &mut self.preparer] {
+                    name.clear();
+                }
+                return;
             } else if is_cdi_ready {
                 // Green Book Ch. VIII (CD-i Ready): Track 1 is Red Book Audio with CD-i data in INDEX 00 pregap,
                 // so TOC packet A0 PSEC must be 0x00 (CD-DA) rather than 0x10.
@@ -1001,10 +1024,9 @@ impl CdRom {
             }
             self.disc_ntsc_hint = self.probe_mpeg_ntsc().or_else(|| self.probe_pvd_ntsc());
         } else {
-            let only_audio = self.tracks.iter().all(|t| (t.control & 0x40) == 0);
-            if only_audio && !self.tracks.is_empty() {
+            if only_audio {
                 info!("CD-ROM: Riconosciuto disco CD-DA Audio Red Book, disc_type = 0x00");
-                self.disc_type = 0x00;
+                (self.disc_type, self.music) = (0x00, true);
             }
             self.disc_ntsc_hint = None;
         }
@@ -1422,6 +1444,7 @@ FILE \"t3.bin\" BINARY
             cd.disc_type, 0x00,
             "CD-i Ready disc (Track 1 AUDIO with CD-RTOS pregap) must report TOC A0 PSEC = 0x00"
         );
+        assert_eq!(cd.status_kind(), 0x02);
         assert_eq!(cd.tracks[0].start_lba, 20);
         assert_eq!(cd.tracks[1].pregap_start_lba, 24);
         assert_eq!(cd.tracks[1].start_lba, 26);
@@ -1610,5 +1633,20 @@ FILE \"t3.bin\" BINARY
         assert_eq!(cd2448.tracks[0].sector_size, 2448);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_disc_with_only_audio_tracks_and_no_data_is_music() {
+        let dir = std::env::temp_dir().join(format!("opencdi-music-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m.bin"), vec![0x11u8; CD_SECTOR_RAW_SIZE * 40]).unwrap();
+        std::fs::write(dir.join("m.cue"), "FILE \"m.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:20\n").unwrap();
+        let mut cd = CdRom::open(dir.join("m.cue")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((cd.disc_type, cd.status_kind(), cd.volume_id.as_str()), (0x00, 0x01, ""));
+        cd.music = false;
+        assert_eq!(cd.status_kind(), 0x02, "a CD-i Ready disc is still a CD-i disc");
+        cd.disc_type = 0x20;
+        assert_eq!(cd.status_kind(), 0x04);
     }
 }

@@ -135,7 +135,7 @@ impl CdiBus {
     pub fn reset_system(&mut self) {
         if let Some(m) = self.mono4.as_deref_mut() {
             m.reset();
-            m.ikat.set_disc_present(self.cdrom.is_some());
+            m.ikat.set_disc_present(self.cdrom.is_some(), self.cdrom.as_ref().map_or(0x02, CdRom::status_kind));
         }
         self.mcd212.reset();
         self.mcd212.plane_a[0..8].copy_from_slice(&self.rom[0..8]);
@@ -143,9 +143,10 @@ impl CdiBus {
         self.sys_ram.fill(0);
         self.dvc.reset();
         let has_disc = self.cdrom.is_some();
-        let is_data = self.cdrom.as_ref().map_or(false, |c| c.tracks.iter().any(|t| (t.control & 0x40) != 0));
+        let disc_kind = self.cdrom.as_ref().map_or(0x02, CdRom::status_kind);
+        (self.slave.has_disc, self.slave.disc_kind) = (has_disc, disc_kind);
         self.slave.reset();
-        self.slave.set_disc_inserted(has_disc, is_data);
+        self.slave.report_drive();
         self.scc_timer = SccTimer::new();
         self.dma = SccDma::new();
         self.scc_uart_cmd = 0;
@@ -289,28 +290,39 @@ impl CdiBus {
 
     pub fn load_cdrom<P: AsRef<Path>>(&mut self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let cd = CdRom::open(path)?;
-        let is_data = cd.tracks.iter().any(|t| (t.control & 0x40) != 0);
+        let disc_kind = cd.status_kind();
         self.cdrom = Some(cd);
-        self.slave.set_disc_inserted(true, is_data);
+        self.slave.set_disc_inserted(true, disc_kind);
         if let Some(m) = self.mono4.as_deref_mut() {
-            m.ikat.set_disc_present(true);
+            m.ikat.set_disc_present(true, disc_kind);
         }
         Ok(())
     }
 
     pub fn change_disc<P: AsRef<Path>>(&mut self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let cd = CdRom::open(path)?;
-        let is_data = cd.tracks.iter().any(|t| (t.control & 0x40) != 0);
+        let disc_kind = cd.status_kind();
         self.cdrom = Some(cd);
         self.cdic.curr_lba = 0;
         self.cdic.command = 0;
         self.cdic.disc_command = 0;
-        self.slave.notify_disc_swapped(is_data);
+        self.cdic.cd_byteswap = false;
+        self.slave.notify_disc_swapped(disc_kind);
         if let Some(m) = self.mono4.as_deref_mut() {
-            m.ikat.set_disc_present(true);
+            m.ikat.set_disc_present(true, disc_kind);
             (m.ciap.drive_active, m.ciap.byteswap) = (false, false);
         }
         Ok(())
+    }
+
+    /// Takes the disc out.
+    pub fn eject_disc(&mut self) {
+        self.cdrom = None;
+        self.slave.set_disc_inserted(false, 0x02);
+        if let Some(m) = self.mono4.as_deref_mut() {
+            m.ikat.set_disc_present(false, 0x02);
+            m.ciap.drive_active = false;
+        }
     }
 
     pub fn tick_cdic(&mut self, cycles: u32) {
@@ -391,6 +403,7 @@ impl CdiBus {
             }
             BoardKind::Mono4 => {
                 if let Some(m) = self.mono4.as_deref_mut() {
+                    m.ikat.tick(cycles);
                     m.ciap.tick(cycles, self.mcd212.video_mode.cycles_per_sector(), &mut self.cdrom, &mut self.cdic.audio);
                     // A drive that stopped on its own sends one status report.
                     if std::mem::take(&mut m.ciap.drive_stopped) {
@@ -1614,6 +1627,19 @@ mod tests {
         assert!(bus.try_read_word(0x500000).is_err() && bus.try_read_word(0x800000).is_err());
         assert!(bus.try_read_word(0x320011).is_ok() && bus.try_read_byte(0x8000_2011).is_ok());
         assert_eq!(bus.counters.bus_errors, 2);
+    }
+
+    #[test]
+    fn a_disc_change_forgets_the_byte_order_of_the_last_disc() {
+        let d = std::env::temp_dir().join(format!("opencdi-disc-change-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("m.bin"), vec![0x11u8; 2352 * 40]).unwrap();
+        std::fs::write(d.join("m.cue"), "FILE \"m.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n").unwrap();
+        let mut bus = CdiBus::new();
+        bus.cdic.cd_byteswap = true;
+        bus.change_disc(d.join("m.cue")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!bus.cdic.cd_byteswap);
     }
 
     #[test]
