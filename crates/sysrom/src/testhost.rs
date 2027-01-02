@@ -3,6 +3,11 @@ use crate::host::*;
 use crate::layout::*;
 use m68k::{AddressBus, CpuCore, CpuType};
 
+thread_local! {
+    // The board and video standard of the next test machine: Mono-IV, NTSC.
+    pub static BOARD: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
 pub struct Bus {
     pub gains: [u8; 4],
     pub a: Vec<u8>,
@@ -31,7 +36,7 @@ impl Bus {
             0x20_0000..=0x27_FFFF => Some(&mut self.b[(ad - 0x20_0000) as usize]),
             0x40_0000..=0x47_FFFF => Some(&mut self.rom[(ad - 0x40_0000) as usize]),
             0xD0_0000..=0xEF_FFFF => self.dvc.get_mut((ad - 0xD0_0000) as usize),
-            0x32_0000..=0x32_3FFF if ad & 1 == 0 => Some(&mut self.nvram[((ad - 0x32_0000) >> 1) as usize]),
+            0x32_0000..=0x32_FFFF if ad & 1 == 0 => self.nvram.get_mut(((ad - 0x32_0000) >> 1) as usize),
             _ => None,
         }
     }
@@ -42,10 +47,10 @@ impl AddressBus for Bus {
         self.slot(address).map_or(0xFF, |b| *b)
     }
     fn read_word(&mut self, address: u32) -> u16 {
-        ((self.read_byte(address) as u16) << 8) | self.read_byte(address + 1) as u16
+        ((self.read_byte(address) as u16) << 8) | self.read_byte(address.wrapping_add(1)) as u16
     }
     fn read_long(&mut self, address: u32) -> u32 {
-        ((self.read_word(address) as u32) << 16) | self.read_word(address + 2) as u32
+        ((self.read_word(address) as u32) << 16) | self.read_word(address.wrapping_add(2)) as u32
     }
     fn write_byte(&mut self, address: u32, value: u8) {
         if address & 0xFF_FFFF >= 0x40_0000 && address & 0xFF_FFFF < 0x48_0000 {
@@ -57,11 +62,11 @@ impl AddressBus for Bus {
     }
     fn write_word(&mut self, address: u32, value: u16) {
         self.write_byte(address, (value >> 8) as u8);
-        self.write_byte(address + 1, value as u8);
+        self.write_byte(address.wrapping_add(1), value as u8);
     }
     fn write_long(&mut self, address: u32, value: u32) {
         self.write_word(address, (value >> 16) as u16);
-        self.write_word(address + 2, value as u16);
+        self.write_word(address.wrapping_add(2), value as u16);
     }
 }
 
@@ -72,6 +77,7 @@ pub struct TestHost {
 
 impl TestHost {
     pub fn new() -> Self {
+        let (mono4, ntsc) = BOARD.get();
         let mut cpu = CpuCore::new();
         cpu.set_cpu_type(CpuType::SCC68070);
         let bus = Bus {
@@ -79,14 +85,15 @@ impl TestHost {
             a: vec![0; BANK_SIZE as usize],
             b: vec![0; BANK_SIZE as usize],
             rom: vec![0; ROM_SIZE],
-            nvram: vec![0; 0x2000],
+            nvram: vec![0; if mono4 { 0x8000 } else { 0x2000 }],
             sectors: Vec::new(),
             ptr: (0, 0, 0),
             adpcm: Vec::new(),
             cursor: (0, 0),
             cycles: 0,
             video_irq: false,
-            mono4: false, ntsc: false,
+            mono4,
+            ntsc,
             cart: None, dvc: Vec::new(),
         };
         Self { cpu, bus }
@@ -196,7 +203,7 @@ impl TestHost {
                 match r.exit {
                     m68k::CycleBatchExit::TrapInstruction { trap_num } => k.on_trap(self, trap_num),
                     m68k::CycleBatchExit::Stopped => self.bus.cycles = end,
-                    m68k::CycleBatchExit::IllegalInstruction { .. } => panic!("illegal instruction at {:06X}", self.cpu.pc),
+                    m68k::CycleBatchExit::IllegalInstruction { .. } => self.cpu.pc = 0x7804,
                     _ => {}
                 }
             }

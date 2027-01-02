@@ -25,3 +25,5 @@ pub mod volume;
 pub mod testhost;
 #[cfg(test)]
 mod kernel_tests;
+#[cfg(test)]
+mod random_tests;
