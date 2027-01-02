@@ -1206,6 +1206,7 @@ impl Mcd212 {
             out[border_width + width..].fill(0xFF00_0000);
         }
 
+        let mut last = None; // neighbours are often equal: the same inputs give the same pixel
         for x in 0..width {
             let dest_x = border_width + x;
             if transparent_a[x] && transparent_b[x] {
@@ -1214,6 +1215,7 @@ impl Mcd212 {
                 } else {
                     self.get_backdrop_plane()
                 };
+                last = None;
                 continue;
             }
 
@@ -1231,6 +1233,13 @@ impl Mcd212 {
             } else if !order_ab && (self.transparency_control & TCR_DISABLE_MX != 0) {
                 pa = self.s_4bpp_color[0];
             }
+
+            let inputs = (pa, pb, self.weight_factor[0][x], self.weight_factor[1][x]);
+            if last == Some(inputs) {
+                out[dest_x] = out[dest_x - 1];
+                continue;
+            }
+            last = Some(inputs);
 
             let plane_a_r = ((pa >> 16) & 0xFF) as i32;
             let plane_a_g = ((pa >> 8) & 0xFF) as i32;
