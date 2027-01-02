@@ -135,7 +135,7 @@ impl Input {
                 if raw != self.raw_pointer {
                     self.raw_pointer = raw;
                     self.x = input_script::norm_to_pixel(raw.0, SCREEN_WIDTH as i32);
-                    self.y = input_script::norm_to_pixel(raw.1, SCREEN_HEIGHT as i32);
+                    self.y = bus.mcd212.frame_row_to_pointer(input_script::norm_to_pixel(raw.1, SCREEN_HEIGHT as i32));
                     self.pointer_buttons = if raw.2 { input_script::BTN_1 } else { 0 };
                 }
             }
@@ -271,6 +271,7 @@ pub fn supported(device: c_uint) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opencdi::mcd212::VideoMode;
     use std::cell::Cell;
 
     thread_local! {
@@ -323,6 +324,20 @@ mod tests {
         PY.set(input_script::pixel_to_norm(335, SCREEN_HEIGHT as i32) as i32);
         inp.apply(Some(fake), &mut bus);
         assert_eq!((bus.slave.device_mouse_x, bus.slave.device_mouse_y), (575, 335));
+        clear_fake_inputs();
+    }
+
+    #[test]
+    fn touch_lands_where_a_60_hz_picture_shows_the_pointer() {
+        clear_fake_inputs();
+        let mut bus = CdiBus::new();
+        bus.set_video_mode(VideoMode::Ntsc);
+        let mut inp = Input::new();
+        inp.device = RETRO_DEVICE_POINTER;
+        PX.set(input_script::pixel_to_norm(200, SCREEN_WIDTH as i32) as i32);
+        PY.set(input_script::pixel_to_norm(100, SCREEN_HEIGHT as i32) as i32);
+        inp.apply(Some(fake), &mut bus);
+        assert_eq!((bus.slave.device_mouse_x, bus.slave.device_mouse_y), (200, 70));
         clear_fake_inputs();
     }
 

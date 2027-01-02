@@ -1551,7 +1551,7 @@ impl App {
         self.rel_pointer = want.then(|| match self.cursor {
             Some(pos) => {
                 let (x, y) = cursor_to_cdi_layout(pos, self.blit_layout);
-                (x as f64, y as f64)
+                (x as f64, self.m.bus.mcd212.frame_row_to_pointer(y) as f64)
             }
             None => (self.pad_x as f64, self.pad_y as f64),
         });
@@ -2416,7 +2416,8 @@ impl App {
             if let Some((x, y)) = self.rel_pointer {
                 (mouse_x, mouse_y) = (x.round() as i32, y.round() as i32);
             } else if let Some(pos) = self.cursor {
-                (mouse_x, mouse_y) = cursor_to_cdi_layout(pos, self.blit_layout);
+                let (x, row) = cursor_to_cdi_layout(pos, self.blit_layout);
+                (mouse_x, mouse_y) = (x, self.m.bus.mcd212.frame_row_to_pointer(row));
             }
             if self.rel_pointer.is_some() || self.cursor.is_some() {
                 self.swallow_left &= self.mouse_left;
@@ -2723,7 +2724,7 @@ impl App {
         let out_fb: &[u32] = if self.bindings.crosshair.should_draw(hw_cursor_visible) {
             self.present_fb.clear();
             self.present_fb.extend_from_slice(&fb[..SCREEN_WIDTH * SCREEN_HEIGHT]);
-            opencdi::mcd212::draw_crosshair(&mut self.present_fb, SCREEN_WIDTH, SCREEN_HEIGHT, self.pad_x, self.pad_y);
+            opencdi::mcd212::draw_crosshair(&mut self.present_fb, SCREEN_WIDTH, SCREEN_HEIGHT, self.pad_x, self.m.bus.mcd212.pointer_to_frame_row(self.pad_y));
             &self.present_fb
         } else {
             fb

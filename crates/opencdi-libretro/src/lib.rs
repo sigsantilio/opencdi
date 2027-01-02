@@ -941,7 +941,7 @@ pub extern "C" fn retro_run() {
                 present_fb.clear();
                 present_fb.extend_from_slice(&fb[..SCREEN_WIDTH * SCREEN_HEIGHT]);
                 let (cx, cy) = input.position();
-                draw_crosshair(present_fb, SCREEN_WIDTH, SCREEN_HEIGHT, cx, cy);
+                draw_crosshair(present_fb, SCREEN_WIDTH, SCREEN_HEIGHT, cx, m.bus.mcd212.pointer_to_frame_row(cy));
                 present_fb.as_ptr()
             } else {
                 fb.as_ptr()
