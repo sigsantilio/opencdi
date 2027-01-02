@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use chd::Chd;
-use log::{info, error};
+use log::{info, error, warn};
 
 pub const CD_SECTOR_RAW_SIZE: usize = 2352;
 pub const CD_SUBCHANNEL_SIZE: usize = 96;
@@ -198,6 +198,8 @@ pub enum CdSource {
         drive_letter: char,
     },
 }
+
+pub const LACKS_SUBHEADERS: &str = "Disc image with 2048 bytes per sector: most CD-i titles need one with 2352 (CUE/BIN or CHD)";
 
 pub struct CdRom {
     source: CdSource,
@@ -938,6 +940,11 @@ impl CdRom {
         }
     }
 
+    /// The image holds only the 2048 data bytes of each sector; what marks sound, film and real-time sectors is missing.
+    pub fn lacks_subheaders(&self) -> bool {
+        self.tracks.iter().any(|t| t.control & 0x40 != 0 && t.sector_size == 2048)
+    }
+
     pub fn track_at_lba(&self, lba: u32) -> Option<&CdTrack> {
         self.tracks.iter().find(|t| t.contains_lba(lba))
     }
@@ -964,6 +971,9 @@ impl CdRom {
     }
 
     fn detect_disc_type(&mut self) {
+        if self.lacks_subheaders() {
+            warn!("{}", LACKS_SUBHEADERS);
+        }
         let is_cdi_ready = Self::is_cdi_ready_layout(&self.tracks);
 
         let mut s16 = [0u8; CD_SECTOR_RAW_SIZE];
@@ -1608,6 +1618,10 @@ FILE \"t3.bin\" BINARY
         std::fs::write(&iso2448, &buf2448).unwrap();
         let cd2448 = CdRom::open(&iso2448).unwrap();
         assert_eq!(cd2448.tracks[0].sector_size, 2448);
+        assert!(!cd2448.lacks_subheaders());
+        let iso2048 = dir.join("mario_2048.iso");
+        std::fs::write(&iso2048, vec![0u8; 20 * 2048]).unwrap();
+        assert!(CdRom::open(&iso2048).unwrap().lacks_subheaders());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

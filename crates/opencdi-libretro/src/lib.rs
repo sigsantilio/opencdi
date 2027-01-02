@@ -1134,6 +1134,10 @@ fn load(game: *const retro_game_info) -> Result<(), String> {
     let crosshair = parse_crosshair(option_value(OPT_CROSSHAIR).as_deref());
     let cursor_config = read_cursor_config();
     let autoplay_on = option_value(OPT_AUTOPLAY).as_deref() != Some("off");
+    if m.bus.cdrom.as_ref().is_some_and(|cd| cd.lacks_subheaders()) {
+        log(RETRO_LOG_WARN, opencdi::cdrom::LACKS_SUBHEADERS);
+        show_message(opencdi::cdrom::LACKS_SUBHEADERS);
+    }
     let mut core = lock(&CORE);
     core.machine = Some(m);
     core.spec = Some(spec);
