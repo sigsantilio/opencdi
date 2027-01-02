@@ -305,6 +305,7 @@ impl CdiBus {
         self.cdic.curr_lba = 0;
         self.cdic.command = 0;
         self.cdic.disc_command = 0;
+        self.cdic.cd_byteswap = false;
         self.slave.notify_disc_swapped(disc_kind);
         if let Some(m) = self.mono4.as_deref_mut() {
             m.ikat.set_disc_present(true, disc_kind);
@@ -1625,6 +1626,19 @@ mod tests {
         assert!(bus.try_read_word(0x500000).is_err() && bus.try_read_word(0x800000).is_err());
         assert!(bus.try_read_word(0x320011).is_ok() && bus.try_read_byte(0x8000_2011).is_ok());
         assert_eq!(bus.counters.bus_errors, 2);
+    }
+
+    #[test]
+    fn a_disc_change_forgets_the_byte_order_of_the_last_disc() {
+        let d = std::env::temp_dir().join(format!("opencdi-disc-change-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("m.bin"), vec![0x11u8; 2352 * 40]).unwrap();
+        std::fs::write(d.join("m.cue"), "FILE \"m.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n").unwrap();
+        let mut bus = CdiBus::new();
+        bus.cdic.cd_byteswap = true;
+        bus.change_disc(d.join("m.cue")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!bus.cdic.cd_byteswap);
     }
 
     #[test]
