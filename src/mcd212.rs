@@ -647,14 +647,28 @@ impl Mcd212 {
         let mut latched_wf = self.weight_latch;
         let mut matte_idx = [0usize, 4usize];
 
-        for x in 0..width {
+        let (mut start, mut from) = (0, 0);
+        loop {
+            // The flags and weights stay the same up to the next position in either matte list.
+            let limit = |matte: usize| (if num_mattes == 2 { 4 } else { 8 }) + (if matte != 0 { 4 } else { 0 });
+            let position = |ctrl: u32| (ctrl & 0x3FF) as usize;
+            let next = (0..num_mattes)
+                .filter(|&matte| matte_idx[matte] < limit(matte))
+                .map(|matte| position(self.matte_control[matte_idx[matte]]))
+                .filter(|&x| x >= from && x < width)
+                .min();
+            let end = next.unwrap_or(width);
+            for path in 0..2 {
+                self.weight_factor[path][start..end].fill(latched_wf[path]);
+                self.matte_flag[path][start..end].fill(latched_mf[path]);
+            }
+            let Some(x) = next else { break };
             for matte in 0..num_mattes {
-                let max_matte_id = (if num_mattes == 2 { 4 } else { 8 }) + (if matte != 0 { 4 } else { 0 });
-                if matte_idx[matte] >= max_matte_id {
+                if matte_idx[matte] >= limit(matte) {
                     continue;
                 }
                 let matte_ctrl = self.matte_control[matte_idx[matte]];
-                if x == ((matte_ctrl & 0x3FF) as usize) {
+                if position(matte_ctrl) == x {
                     let matte_op = ((matte_ctrl >> 20) & 0x0F) as u8;
                     let wf = ((matte_ctrl >> 10) & 0x3F) as u8;
                     let flag = if num_mattes == 2 { matte } else { ((matte_ctrl >> 16) & 1) as usize };
@@ -671,10 +685,7 @@ impl Mcd212 {
                     matte_idx[matte] += 1;
                 }
             }
-            self.weight_factor[0][x] = latched_wf[0];
-            self.weight_factor[1][x] = latched_wf[1];
-            self.matte_flag[0][x] = latched_mf[0];
-            self.matte_flag[1][x] = latched_mf[1];
+            (start, from) = (x, x + 1);
         }
         self.weight_latch = latched_wf;
     }
