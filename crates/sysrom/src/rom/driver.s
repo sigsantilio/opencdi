@@ -1853,6 +1853,14 @@ feed      tst.b H_PLAY(a3)
 .audio    move.w #C_DMA,A_CMD
           andi.w #$FFF6,H_STAT(a3)
           clr.b S_QUIET(a2)
+* the title's block says that sound plays from the first pack on, before the event for the first frame (Lost Eden waits for it 168 lines, 668 with the event)
+          move.l H_ASY(a3),d0
+          beq.s .free
+          movea.l d0,a0
+          move.w (a0),d0
+          andi.w #FAILED,d0
+          ori.w #$10,d0
+          move.w d0,(a0)
 * the signal goes in the middle of the time the original takes for a pack (Lost Eden's polling loop, phase of the signals in three games)
 .free     move.w #PACKWORK,d0
 .work     dbra d0,.work
