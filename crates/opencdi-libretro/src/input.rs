@@ -125,6 +125,7 @@ impl Input {
         let q = |device: c_uint, index: c_uint, id: c_uint| unsafe { f(0, device, index, id) };
         // Movement lost to the host position's edge clamp.
         let mut over = (0, 0);
+        let mut touched = false;
         match self.device {
             RETRO_DEVICE_POINTER => {
                 let raw = (
@@ -133,6 +134,7 @@ impl Input {
                     q(RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) != 0,
                 );
                 if raw != self.raw_pointer {
+                    touched = true;
                     self.raw_pointer = raw;
                     self.x = input_script::norm_to_pixel(raw.0, SCREEN_WIDTH as i32);
                     self.y = input_script::norm_to_pixel(raw.1, SCREEN_HEIGHT as i32);
@@ -213,7 +215,9 @@ impl Input {
         self.sent = now;
         match bus.mono4.as_deref_mut() {
             Some(m4) => {
-                if changed {
+                if touched {
+                    m4.ikat.place_pointer(now.0, now.1, now.2);
+                } else if changed {
                     m4.ikat.update_pointer(now.0, now.1, now.2);
                 }
                 m4.ikat.push_pointer(over.0, over.1);
@@ -401,6 +405,28 @@ mod tests {
         assert_eq!(bus.slave.device_mouse_x, START_X + 5);
         assert_eq!(bus.slave.device_mouse_y, START_Y + 4);
         clear_fake_inputs();
+    }
+
+    #[test]
+    fn a_small_touch_move_reaches_the_490_as_a_position() {
+        clear_fake_inputs();
+        let mut bus = CdiBus::new();
+        bus.mono4 = Some(Box::default());
+        let mut input = Input::new();
+        input.device = RETRO_DEVICE_POINTER;
+        bus.mono4.as_deref_mut().unwrap().ikat.write(0x1B, 0x08, 0);
+        for x in [300, 303] {
+            PX.set(input_script::pixel_to_norm(x, SCREEN_WIDTH as i32) as i32);
+            PY.set(input_script::pixel_to_norm(200, SCREEN_HEIGHT as i32) as i32);
+            let ikat = &mut bus.mono4.as_deref_mut().unwrap().ikat;
+            while ikat.pending() & 0x08 != 0 {
+                ikat.read(0x0B, 0);
+            }
+            input.apply(Some(fake), &mut bus);
+            let ikat = &mut bus.mono4.as_deref_mut().unwrap().ikat;
+            let report: Vec<u8> = (0..4).map(|_| ikat.read(0x0B, 0)).collect();
+            assert_eq!((report[0] & 0xC0, report[3] & 0x80), (0x40, 0x80));
+        }
     }
 
     #[test]
