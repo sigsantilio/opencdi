@@ -2058,7 +2058,9 @@ impl Kernel {
                     again.d[2] = EXIT_MARK + Self::exit_closed(r.d[2]) + 1;
                     return self.gio_enter(h, ci, gp, crate::gio::FM_CLOSE, again);
                 }
-                self.extra_lines = Self::exit_closed(r.d[2]) * EXIT_CART_LINES[h.mono4() as usize];
+                // the generated cartridge ROM takes longer to close a path than the original one
+                let own = if self.dir.find("ocmpeg").is_some() { 0 } else { 44 };
+                self.extra_lines = Self::exit_closed(r.d[2]) * (EXIT_CART_LINES[h.mono4() as usize] + own);
                 self.exit_proc(h, ci, r.d[1] as u16);
                 Out::Switched
             }
