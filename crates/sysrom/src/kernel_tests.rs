@@ -2528,6 +2528,7 @@ fn a_sector_for_a_buffer_that_is_still_full_ends_the_play_with_an_overrun() {
     assert!(k.plays.is_empty());
     assert_eq!((h.read_u16(0x7000), h.read_u16(0x7002)), (0x8108, 0xF4));
     assert_eq!(h.read_u8(0x7400), 0, "nothing goes into the full buffer");
+    assert_eq!((k.ucm.sig_due[0].0 - now) / h.cycles_per_line() as u64, 10, "the signal does not wait for a copy");
 }
 
 #[test]
@@ -3193,4 +3194,25 @@ fn a_pointer_call_that_starts_just_before_the_field_meets_the_new_report() {
         k.ss_pt(&mut h, c, 0, &mut r, false);
         assert_eq!(r.d[1], if late { (50 << 16) | 60 } else { (400 << 16) | 300 }, "{lines} lines");
     }
+}
+
+#[test]
+fn a_copied_sector_signals_sooner_with_a_cartridge_and_the_players_driver() {
+    let lost = |cart: bool, signals: usize| {
+        let (mut h, mut k) = boot_with(&[0x60, 0xFE], &[]);
+        h.run_lines(&mut k, 50);
+        let ci = k.cur.unwrap();
+        k.cost = true;
+        if cart {
+            k.cart = Some(Default::default());
+        }
+        let start = h.cycles();
+        k.sector_irq(&mut h, Sector::Copied, signals);
+        match k.procs[ci].as_ref().unwrap().state {
+            State::Delay(t) => (t - start) as f64 / h.cycles_per_line() as f64,
+            _ => 0.0,
+        }
+    };
+    assert_eq!((lost(false, 1), lost(true, 1)), (23.8, 21.0));
+    assert_eq!(lost(true, 0), 16.0, "without a signal as before");
 }

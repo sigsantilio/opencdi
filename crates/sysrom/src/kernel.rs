@@ -1518,9 +1518,20 @@ impl Kernel {
         }
     }
 
+    // Whether the disc driver is the player's own and not a later one from a disc.
+    fn players_driver(&self) -> bool {
+        self.dir.find("cdapdriv").is_none_or(|i| self.dir.entries[i].hdr.attr_rev & 0xFF <= 0x38)
+    }
+
+    // With a cartridge the player's own driver signals a copied sector 10 to 11 lines after the sector's edge on the 220, the drivers that Atlantis and The Lost Ride load after 15, the player's without a cartridge after 12 to 13
+    pub(crate) fn quick_copy(&self, h: &dyn Host) -> bool {
+        self.cart.is_some() && !h.mono4() && self.players_driver()
+    }
+
     // The interrupt of a disc sector takes its time from the running program, a title's system process or the call it lands in.
     pub fn sector_irq(&mut self, h: &mut dyn Host, kind: Sector, signals: usize) {
         let tenths = match kind {
+            Sector::Copied if signals > 0 && self.quick_copy(h) => SECTOR_COPIED_TENTHS - 35,
             Sector::Copied => SECTOR_COPIED_TENTHS,
             // 7.8 to 8.2 lines on the 220, 9.7 on the 490; with the sectors at the ROM image's lines 8.1 fits its gaps of 630 and 607 fields to 4 lines
             Sector::Music => if h.mono4() { 97 } else { 81 },
@@ -2891,7 +2902,7 @@ impl Kernel {
             return Out::Err(E_NORAM);
         }
         // the driver that does this load, so looked up before a later one arrives with it
-        let own = self.dir.find("cdapdriv").is_none_or(|i| self.dir.entries[i].hdr.attr_rev & 0xFF <= 0x38);
+        let own = self.players_driver();
         let res = match self.load_file(h, &data, color) {
             Err(E_KWNMOD) => module::parse(&data, true).ok().and_then(|hd| self.dir.find(&hd.name)).map(|i| {
                 // A load of a file whose module is already resident links it again and succeeds.

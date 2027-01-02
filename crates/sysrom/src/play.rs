@@ -295,6 +295,8 @@ impl Kernel {
             // The title's handler starts 12 to 22 lines sooner than after a trigger sector
             let sm = h.read_u16(pcb);
             let bare = kind != Sector::Copied && if done { sm & 0x0E == 0 } else { sm & 1 != 0 && !h.mono4() };
+            // The signal for a sector that finds its buffer full comes 20 lines sooner than for one that is not copied
+            let refused = done && sm & 0x8000 != 0 && !h.mono4();
             if done {
                 let pl = self.plays.remove(i);
                 self.log(&format!("f={} l={} end play after {} sectors", h.field() + 1, h.scanline(), pl.lbn - pl.start));
@@ -313,8 +315,10 @@ impl Kernel {
                 // The send comes 25 lines after the sector's edge and the title's handler starts 14 to 17 later, whether it waits or computes; the copy of the sector delays a computing title here as well
                 let busy = self.procs[pid as usize].as_ref().is_some_and(|p| matches!(p.state, State::Ready | State::Delay(_)));
                 let latency = match (h.mono4(), kind == Sector::Copied, busy) {
+                    _ if refused => 10,
                     (mono4, ..) if bare => if mono4 { 13 } else { 18 },
                     (false, true, true) => 7,
+                    (false, true, false) if self.quick_copy(h) => 24,
                     (false, true, false) => 29,
                     (false, false, true) => 30,
                     (false, false, false) => 28,
