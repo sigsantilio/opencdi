@@ -697,6 +697,12 @@ impl Mcd212 {
         }
     }
 
+    // Pixels decoded from memory per line: a 28 MHz display with ST set shows 720 of a 768 pixel line.
+    #[inline(always)]
+    fn get_fetch_width(&self) -> usize {
+        if (self.dcr[0] & DCR_CF_BIT) == 0 && (self.csrw[0] & CSR1W_ST_BIT) != 0 { 768 } else { self.get_screen_width() }
+    }
+
     #[inline(always)]
     pub fn get_border_width(&self) -> usize {
         if (self.dcr[0] & DCR_CF_BIT) == 0 || (self.csrw[0] & CSR1W_ST_BIT) != 0 {
@@ -985,7 +991,7 @@ impl Mcd212 {
     pub fn process_vsr<const PATH: usize>(&mut self, pixels: &mut [u32; 768], transparent: &mut [bool; 768]) {
         let icm = self.get_icm::<PATH>();
         let tp_ctrl = self.get_transparency_control::<PATH>();
-        let width = self.get_screen_width();
+        let width = self.get_fetch_width();
 
         let mut vsr = self.get_vsr::<PATH>();
         let _other_path = if PATH == 0 { 1 } else { 0 };
@@ -1739,6 +1745,19 @@ mod matte_and_dc_tests {
         assert_eq!(row[10], 0xFF12_3456);
         assert_eq!(row[384], 0xFF12_3456);
         assert_eq!(row[750], 0xFF12_3456);
+    }
+
+    #[test]
+    fn line_width_in_memory_follows_crystal_and_standard_bits() {
+        for (cf, st, bytes, shown) in [(0, 0, 360, 720), (0, 1, 384, 720), (1, 0, 384, 768), (1, 1, 360, 720)] {
+            let mut m = Mcd212::new();
+            m.dcr[0] = DCR_DE_BIT | (cf * DCR_CF_BIT);
+            m.csrw[0] = st * CSR1W_ST_BIT;
+            m.image_coding_method = ICM_DYUV as u32;
+            m.set_vsr::<0>(0x1000);
+            m.process_vsr::<0>(&mut [0; 768], &mut [false; 768]);
+            assert_eq!((m.get_vsr::<0>(), m.get_screen_width()), (0x1000 + bytes, shown), "CF={cf} ST={st}");
+        }
     }
 
     #[test]
